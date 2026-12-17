@@ -88,6 +88,7 @@ pub struct Reader {
     contrast: Contrast,
     synthetic: bool,
     page_turns: usize,
+    prefetch: Option<std::sync::mpsc::Sender<(usize, usize, usize)>>,
     reflowable: bool,
     ephemeral: bool,
     finished: bool,
@@ -383,7 +384,7 @@ impl Reader {
                 pages_count,
                 view_port,
                 synthetic,
-                page_turns: 0,
+                page_turns: 0, prefetch: None,
                 contrast,
                 ephemeral: false,
                 reflowable,
@@ -448,7 +449,7 @@ impl Reader {
             pages_count,
             view_port: ViewPort::default(),
             synthetic: true,
-            page_turns: 0,
+            page_turns: 0, prefetch: None,
             contrast: Contrast::default(),
             ephemeral: true,
             reflowable: true,
@@ -1134,6 +1135,7 @@ impl Reader {
         while self.cache.len() > 3 {
             let left_count = self.cache.range(..first_location).count();
             let right_count = self.cache.range(last_location+1..).count();
+            if left_count + right_count == 0 { break; }
             let extremum = if left_count >= right_count {
                 self.cache.keys().next().cloned().unwrap()
             } else {
@@ -1147,22 +1149,28 @@ impl Reader {
 
         if self.view_port.zoom_mode == ZoomMode::FitToPage ||
            self.view_port.zoom_mode == ZoomMode::FitToWidth {
-            let doc2 = self.doc.clone();
-            let hub2 = hub.clone();
-            thread::spawn(move || {
-                let mut doc = doc2.lock().unwrap();
-                if let Some(next_location) = doc.resolve_location(Location::Next(last_location)) {
-                    hub2.send(Event::LoadPixmap(next_location)).ok();
-                }
+            // Reuse one sleeping worker per open document. A burst of turns
+            // only needs the neighbors of the newest visible range.
+            let worker = self.prefetch.get_or_insert_with(|| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let doc = Arc::downgrade(&self.doc);
+                let hub = hub.clone();
+                let reader = self.id;
+                thread::spawn(move || {
+                    while let Ok(request) = rx.recv() {
+                        let (turn, first, last) = rx.try_iter().last().unwrap_or(request);
+                        let Some(doc) = doc.upgrade() else { break };
+                        for target in [Location::Next(last), Location::Previous(first)] {
+                            let resolved = doc.lock().unwrap().resolve_location(target);
+                            if let Some(location) = resolved {
+                                if hub.send(Event::LoadPixmap { reader, turn, location }).is_err() { return; }
+                            }
+                        }
+                    }
+                });
+                tx
             });
-            let doc3 = self.doc.clone();
-            let hub3 = hub.clone();
-            thread::spawn(move || {
-                let mut doc = doc3.lock().unwrap();
-                if let Some(previous_location) = doc.resolve_location(Location::Previous(first_location)) {
-                    hub3.send(Event::LoadPixmap(previous_location)).ok();
-                }
-            });
+            worker.send((self.page_turns, first_location, last_location)).ok();
         }
     }
 
@@ -1506,7 +1514,7 @@ impl Reader {
             let top_bar = TopBar::new(rect![self.rect.min.x,
                                             self.rect.min.y,
                                             self.rect.max.x,
-                                            self.rect.min.y + small_height - small_thickness],
+                                            self.rect.min.y + 2 * small_height - small_thickness],
                                       Event::Back,
                                       self.info.title(),
                                       context);
@@ -1515,9 +1523,9 @@ impl Reader {
             index += 1;
 
             let separator = Filler::new(rect![self.rect.min.x,
-                                              self.rect.min.y + small_height - small_thickness,
+                                              self.rect.min.y + 2 * small_height - small_thickness,
                                               self.rect.max.x,
-                                              self.rect.min.y + small_height + big_thickness],
+                                              self.rect.min.y + 2 * small_height + big_thickness],
                                         BLACK);
             self.children.insert(index, Box::new(separator) as Box<dyn View>);
             index += 1;
@@ -3350,8 +3358,10 @@ impl View for Reader {
                 self.update(Some(mode), hub, rq, context);
                 true
             },
-            Event::LoadPixmap(location) => {
-                self.load_pixmap(location);
+            Event::LoadPixmap { reader, turn, location } => {
+                if reader == self.id && turn == self.page_turns {
+                    self.load_pixmap(location);
+                }
                 true
             },
             Event::Submit(ViewId::GoToPageInput, ref text) => {
@@ -3947,7 +3957,10 @@ impl View for Reader {
     }
 
     fn render(&self, fb: &mut dyn Framebuffer, rect: Rectangle, _fonts: &mut Fonts) {
-        fb.draw_rectangle(&rect, WHITE);
+        // A page covering the dirty area overwrites every pixel, including white margins.
+        if !self.chunks.iter().any(|c| (c.frame - c.frame.min + c.position).contains(&rect)) {
+            fb.draw_rectangle(&rect, WHITE);
+        }
 
         for chunk in &self.chunks {
             let Resource { ref pixmap, scale, .. } = self.cache[&chunk.location];
@@ -4089,12 +4102,12 @@ impl View for Reader {
 
             if self.children[0].is::<TopBar>() {
                 let top_bar_rect = rect![rect.min.x, rect.min.y,
-                                         rect.max.x, small_height - small_thickness];
+                                         rect.max.x, rect.min.y + 2 * small_height - small_thickness];
                 self.children[0].resize(top_bar_rect, hub, rq, context);
                 let separator_rect = rect![rect.min.x,
-                                           small_height - small_thickness,
+                                           rect.min.y + 2 * small_height - small_thickness,
                                            rect.max.x,
-                                           small_height + big_thickness];
+                                           rect.min.y + 2 * small_height + big_thickness];
                 self.children[1].resize(separator_rect, hub, rq, context);
             } else if self.children[0].is::<Filler>() {
                 let mut index = 1;

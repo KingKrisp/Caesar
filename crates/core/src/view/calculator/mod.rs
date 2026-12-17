@@ -1,3 +1,8 @@
+mod scientific;
+mod keypad;
+use keypad::Keypad;
+use crate::view::{input_field::InputField, KeyboardEvent, TextKind};
+use crate::geom::LinearDir;
 mod input_bar;
 mod bottom_bar;
 mod code_area;
@@ -38,7 +43,10 @@ pub struct Calculator {
     id: Id,
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
-    process: Child,
+    process: Option<Child>,
+    scientific: bool,
+    degrees: bool,
+    answer: f64,
     data: VecDeque<Line>,
     size: (usize, usize),
     location: (usize, usize),
@@ -67,8 +75,7 @@ pub enum LineOrigin {
 }
 
 impl Calculator {
-    pub fn new(rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> Result<Calculator, Error> {
-        let id = ID_FEEDER.next();
+    fn ivy(hub: &Hub) -> Result<Child, Error> {
         let path = Path::new(APP_DIR).join(APP_NAME).canonicalize()?;
         let mut process = Command::new(path)
                                  .current_dir(APP_DIR)
@@ -111,38 +118,46 @@ impl Calculator {
             }
         }
 
+        Ok(process)
+    }
+
+    fn pad_height(rect: Rectangle, side: i32) -> i32 {
+        (6 * side).min(rect.height() as i32 - 5 * side).max(3 * side)
+    }
+
+    pub fn new(rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> Result<Calculator, Error> {
+        let id = ID_FEEDER.next();
         let mut children = Vec::new();
         let dpi = CURRENT_DEVICE.dpi;
-        let (small_height, big_height) = (scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32,
-                                          scale_by_dpi(BIG_BAR_HEIGHT, dpi) as i32);
+        let small_height = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
         let thickness = scale_by_dpi(THICKNESS_MEDIUM, dpi) as i32;
         let (small_thickness, big_thickness) = halves(thickness);
         let side = small_height;
+        let top = if rect.width() > rect.height() { side } else { 2 * side };
 
         let font_size = context.settings.calculator.font_size;
         let margin_width = context.settings.calculator.margin_width;
         let history = History { cursor: 0, size: context.settings.calculator.history_size };
 
-        let top_bar = TopBar::new(rect![rect.min.x, rect.min.y,
-                                        rect.max.x, rect.min.y + side - small_thickness],
-                                  Event::Back,
-                                  "Calculator".to_string(),
-                                  context);
+        let header = rect![rect.min.x, rect.min.y,rect.max.x, rect.min.y + top - small_thickness];
+        let top_bar = if top == side { TopBar::controls(header, Event::Back, context) }
+            else { TopBar::new(header, Event::Back, "Calculator".into(), context) };
         children.push(Box::new(top_bar) as Box<dyn View>);
 
         let separator = Filler::new(rect![rect.min.x,
-                                          rect.min.y + side - small_thickness,
+                                          rect.min.y + top - small_thickness,
                                           rect.max.x,
-                                          rect.min.y + side + big_thickness],
+                                          rect.min.y + top + big_thickness],
                                     BLACK);
         children.push(Box::new(separator) as Box<dyn View>);
 
-        let mut kb_rect = rect![rect.min.x,
-                                rect.max.y - (small_height + 3 * big_height) as i32 + big_thickness,
+        let kb_rect = rect![rect.min.x,
+                                rect.max.y - (small_height + Self::pad_height(rect,side)) + big_thickness,
                                 rect.max.x,
                                 rect.max.y - small_height - small_thickness];
 
-        let keyboard = Keyboard::new(&mut kb_rect, true, context);
+        let keyboard = Keypad::new(kb_rect,true);
+        context.kb_rect = kb_rect;
 
         let sp_rect = rect![rect.min.x, kb_rect.min.y - thickness,
                             rect.max.x, kb_rect.min.y];
@@ -155,7 +170,7 @@ impl Calculator {
                              rect.max.x, sp_rect.min.y - side + thickness];
 
         let code_area_rect = rect![rect.min.x,
-                                   rect.min.y + side + big_thickness,
+                                   rect.min.y + top + big_thickness,
                                    rect.max.x,
                                    sp_rect2.min.y];
         let code_area = CodeArea::new(code_area_rect, font_size, margin_width);
@@ -197,9 +212,9 @@ impl Calculator {
             id,
             rect,
             children,
-            process,
+            process: None, scientific: true, degrees: true, answer: 0.,
             data: VecDeque::new(),
-            size: (lines_count as usize, columns_count as usize),
+            size: (lines_count.max(1) as usize, columns_count.max(1) as usize),
             location: (0, 0),
             history,
             font_size,
@@ -396,7 +411,7 @@ impl Calculator {
         if let Some(code_area) = self.children[2].downcast_mut::<CodeArea>() {
             let columns_count = (code_area.rect().width() as i32 - 2 * margin_width_px) / char_width;
             let lines_count = (code_area.rect().height() as i32 - 2 * margin_width_px) / line_height;
-            self.size = (lines_count as usize, columns_count as usize);
+            self.size = (lines_count.max(1) as usize, columns_count.max(1) as usize);
             code_area.update(self.font_size, self.margin_width);
         }
         if let Some(bottom_bar) = self.children[8].downcast_mut::<BottomBar>() {
@@ -472,9 +487,65 @@ impl Calculator {
         rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
     }
 
+    fn keypad(&mut self, key: &str, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
+        match key {
+            "mode" => {
+                if self.process.is_none() {
+                    match Self::ivy(hub) {
+                        Ok(child) => self.process = Some(child),
+                        Err(_) => {
+                            self.append(Line {origin:LineOrigin::Error,content:"Ivy unavailable".into()},context);
+                            return;
+                        }
+                    }
+                }
+                self.scientific = !self.scientific;
+                self.children[8].downcast_mut::<BottomBar>().unwrap().mode(self.scientific,rq);
+                self.resize(self.rect,hub,rq,context);
+            },
+            "DEG" | "RAD" => {
+                self.degrees = !self.degrees;
+                self.children[6].child_mut(0).downcast_mut::<crate::view::button::Button>().unwrap()
+                    .set_text(if self.degrees {"DEG"} else {"RAD"},rq);
+            },
+            "AC" => {
+                self.children[4].downcast_mut::<InputBar>().unwrap().set_text("",true,rq,context);
+                self.data.clear();
+                self.location = (0,0);
+                self.history.cursor = 0;
+                self.answer = 0.;
+                self.refresh(context);
+            },
+            "=" | "DEL" | "←" | "→" => {
+                let event = match key {
+                    "=" => KeyboardEvent::Submit,
+                    "DEL" => KeyboardEvent::Delete{target:TextKind::Char,dir:LinearDir::Backward},
+                    _ => KeyboardEvent::Move{target:TextKind::Char,dir:if key=="←" {LinearDir::Backward} else {LinearDir::Forward}},
+                };
+                hub.send(Event::Keyboard(event)).ok();
+            },
+            _ => {
+                let input = self.children[4].child_mut(2).downcast_mut::<InputField>().unwrap();
+                let mut text = match key {
+                    "sin"|"cos"|"tan"|"ln"|"log"|"asin"|"acos"|"atan"|"exp"|"abs"|"√" => format!("{key}("),
+                    "x²" => "²".into(), "xʸ" => "^".into(),
+                    _ => key.to_string(),
+                };
+                if ["Ans","π","e",")","²","!","%"].iter().any(|suffix| input.text_before_cursor().ends_with(*suffix))
+                    && (key == "." || key.parse::<u8>().is_ok()) { text.insert(0,'×'); }
+                if input.value().is_empty() && !self.data.is_empty() && matches!(key,"+"|"÷"|"×"|"x²"|"xʸ"|"!"|"%") {
+                    text.insert_str(0,"Ans");
+                }
+                input.insert(&text,rq);
+            }
+        }
+    }
+
     fn quit(&mut self, context: &mut Context) {
-        unsafe { libc::kill(self.process.id() as libc::pid_t, libc::SIGTERM) };
-        self.process.wait().map_err(|e| eprintln!("Can't wait for child process: {:#}.", e)).ok();
+        if let Some(mut child) = self.process.take() {
+            child.kill().ok();
+            child.wait().ok();
+        }
         context.settings.calculator.font_size = self.font_size;
         context.settings.calculator.margin_width = self.margin_width;
     }
@@ -483,12 +554,36 @@ impl Calculator {
 impl View for Calculator {
     fn handle_event(&mut self, evt: &Event, hub: &Hub, _bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
         match *evt {
+            Event::CalculatorKey(key) => {
+                self.keypad(key,hub,rq,context);
+                true
+            },
+            Event::Submit(ViewId::CalculatorInput, ref line) if self.scientific => {
+                if line.trim().is_empty() { return true; }
+                let result = scientific::evaluate(line,self.degrees,self.answer);
+                self.data.push_back(Line{origin:LineOrigin::Input,content:line.clone()});
+                let output = match result {
+                    Ok(value) => {
+                        self.answer = value;
+                        self.children[4].downcast_mut::<InputBar>().unwrap().set_text("",true,rq,context);
+                        Line{origin:LineOrigin::Output,content:format!("= {}",scientific::display(value))}
+                    },
+                    Err(reason) => Line{origin:LineOrigin::Error,content:reason.into()},
+                };
+                self.data.push_back(output);
+                while self.data.len() > self.history.size.max(2) { self.data.pop_front(); }
+                self.history.cursor = self.data.len();
+                self.location = (self.data.len()-1,0);
+                if self.size.0 > 1 { self.scroll(1-self.size.0 as i32,context); }
+                else { self.refresh(context); }
+                true
+            },
             Event::Submit(ViewId::CalculatorInput, ref line) => {
                 self.append(Line { origin: LineOrigin::Input, content: line.to_string() }, context);
                 if let Some(input_bar) = self.children[4].downcast_mut::<InputBar>() {
                     input_bar.set_text("", true, rq, context);
                 }
-                if let Some(stdin) = self.process.stdin.as_mut() {
+                if let Some(stdin) = self.process.as_mut().and_then(|c| c.stdin.as_mut()) {
                     writeln!(stdin, "{}", line).ok();
                 }
                 true
@@ -571,25 +666,36 @@ impl View for Calculator {
         let thickness = scale_by_dpi(THICKNESS_MEDIUM, dpi) as i32;
         let (small_thickness, big_thickness) = halves(thickness);
         let side = small_height;
+        let top = if rect.width() > rect.height() { side } else { 2 * side };
 
         self.children.retain(|child| !child.is::<Menu>());
 
         // Top bar.
         let top_bar_rect = rect![rect.min.x, rect.min.y,
-                                 rect.max.x, rect.min.y + side - small_thickness];
-        self.children[0].resize(top_bar_rect, hub, rq, context);
+                                 rect.max.x, rect.min.y + top - small_thickness];
+        self.children[0] = Box::new(if top == side {
+            TopBar::controls(top_bar_rect, Event::Back, context)
+        } else {
+            TopBar::new(top_bar_rect,Event::Back,if self.scientific {"Calculator"} else {"Ivy"}.into(),context)
+        });
 
         let separator_rect = rect![rect.min.x,
-                                   rect.min.y + side - small_thickness,
+                                   rect.min.y + top - small_thickness,
                                    rect.max.x,
-                                   rect.min.y + side + big_thickness];
+                                   rect.min.y + top + big_thickness];
         self.children[1].resize(separator_rect, hub, rq, context);
 
-        let kb_rect = rect![rect.min.x,
-                            rect.max.y - (small_height + 3 * big_height) as i32 + big_thickness,
+        let height = if self.scientific { Self::pad_height(rect,side) } else { 3 * big_height };
+        let mut kb_rect = rect![rect.min.x,
+                            rect.max.y - small_height - height + big_thickness,
                             rect.max.x,
                             rect.max.y - small_height - small_thickness];
-        self.children[6].resize(kb_rect, hub, rq, context);
+        self.children[6] = if self.scientific {
+            context.kb_rect = kb_rect;
+            Box::new(Keypad::new(kb_rect, self.degrees))
+        } else {
+            Box::new(Keyboard::new(&mut kb_rect, true, context))
+        };
         let kb_rect = *self.children[6].rect();
 
         let sp_rect = rect![rect.min.x, kb_rect.min.y - thickness,
@@ -602,7 +708,7 @@ impl View for Calculator {
                                    rect.max.x, sp_rect.min.y];
 
         let code_area_rect = rect![rect.min.x,
-                                   rect.min.y + side + big_thickness,
+                                   rect.min.y + top + big_thickness,
                                    rect.max.x,
                                    sp_rect2.min.y];
 

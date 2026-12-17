@@ -57,10 +57,8 @@ impl PageLabel {
         };
         let percent = 100.0 * self.current_page as f32 / self.pages_count as f32;
         match size {
-            0 => format!("Page {1:.0$} of {2:.0$} ({3:.1}%)", precision, current_page, pages_count, percent),
-            1 => format!("P. {1:.0$} of {2:.0$} ({3:.1}%)", precision, current_page, pages_count, percent),
-            2 => format!("{1:.0$}/{2:.0$} ({3:.1}%)", precision, current_page, pages_count, percent),
-            3 => format!("{1:.0$} ({2:.1}%)", precision, current_page, percent),
+            0 => format!("{1:.0$}/{2:.0$} ({3:.1}%)", precision, current_page, pages_count, percent),
+            1 => format!("{1:.0$} ({2:.1}%)", precision, current_page, percent),
             _ => format!("{:.1}%", percent),
         }
     }
@@ -88,7 +86,7 @@ impl View for PageLabel {
         let padding = font.em() as i32 / 2;
         let max_width = self.rect.width().saturating_sub(2 * padding as u32) as i32;
         let mut plan = font.plan(&self.text(0), None, None);
-        for size in 1..=4 {
+        for size in 1..=2 {
             if plan.width <= max_width {
                 break;
             }

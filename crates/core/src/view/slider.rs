@@ -132,7 +132,11 @@ impl View for Slider {
                                               &fill_color);
 
         let font = font_from_style(fonts, &SLIDER_VALUE, dpi);
-        let plan = font.plan(&format!("{:.1}", self.value), None, None);
+        let label = match self.slider_id {
+            SliderId::LightIntensity | SliderId::LightWarmth => format!("{:.0}%", self.value),
+            _ => format!("{:.1}", self.value),
+        };
+        let plan = font.plan(&label, None, None);
         let x_height = font.x_heights.1 as i32;
 
         let x_drift = if self.value > (self.min_value + self.max_value) / 2.0 {

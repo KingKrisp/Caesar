@@ -3,8 +3,9 @@ use crate::view::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData}
 use crate::view::icon::Icon;
 use crate::view::filler::Filler;
 use crate::view::page_label::PageLabel;
+use crate::view::{Align, ViewId, label::Label};
 use super::library_label::LibraryLabel;
-use crate::geom::{Rectangle, CycleDir, halves};
+use crate::geom::{Rectangle, CycleDir};
 use crate::color::WHITE;
 use crate::context::Context;
 use crate::font::Fonts;
@@ -19,7 +20,16 @@ pub struct BottomBar {
 }
 
 impl BottomBar {
-    pub fn new(rect: Rectangle, current_page: usize, pages_count: usize, name: &str, count: usize, filter: bool) -> BottomBar {
+    fn slots(rect: Rectangle) -> [Rectangle; 3] {
+        let side = rect.height() as i32;
+        let left = rect.min.x + side;
+        let right = rect.max.x - side;
+        let wing = (right - left) * 26 / 100;
+        let slot = |a, b| rect![a, rect.min.y, b, rect.max.y];
+        [slot(left, left + wing), slot(left + wing, right - wing), slot(right - wing, right)]
+    }
+
+    pub fn new(rect: Rectangle, current_page: usize, pages_count: usize, name: &str, count: usize, filter: bool, sort: String) -> BottomBar {
         let id = ID_FEEDER.next();
         let mut children = Vec::new();
         let side = rect.height() as i32;
@@ -36,20 +46,12 @@ impl BottomBar {
             children.push(Box::new(prev_icon) as Box<dyn View>);
         }
 
-        let (small_half_width, big_half_width) = halves(rect.width() as i32 - 2 * side);
-        let library_label = LibraryLabel::new(rect![rect.min.x + side, rect.min.y,
-                                                    rect.min.x + side + small_half_width, rect.max.y],
-                                              name,
-                                              count,
-                                              filter);
-        children.push(Box::new(library_label) as Box<dyn View>);
-
-        let page_label = PageLabel::new(rect![rect.max.x - side - big_half_width, rect.min.y,
-                                              rect.max.x - side, rect.max.y],
-                                        current_page,
-                                        pages_count,
-                                        false);
-        children.push(Box::new(page_label) as Box<dyn View>);
+        let [library, center, page] = Self::slots(rect);
+        children.push(Box::new(LibraryLabel::new(library, name, count, filter)));
+        children.push(Box::new(PageLabel::new(page, current_page, pages_count, false)));
+        let sort_label = Label::new(center, sort, Align::Center)
+            .event(Some(Event::ToggleNear(ViewId::TitleMenu, center)));
+        children.push(Box::new(sort_label));
 
         let next_rect = rect![rect.max - side, rect.max];
 
@@ -68,6 +70,10 @@ impl BottomBar {
             is_prev_disabled,
             is_next_disabled,
         }
+    }
+
+    pub fn update_sort(&mut self, sort: &str, rq: &mut RenderQueue) {
+        self.children[3].downcast_mut::<Label>().unwrap().update(sort, rq);
     }
 
     pub fn update_library_label(&mut self, name: &str, count: usize, filter: bool, rq: &mut RenderQueue) {
@@ -127,16 +133,11 @@ impl View for BottomBar {
         let side = rect.height() as i32;
         let prev_rect = rect![rect.min, rect.min + side];
         self.children[0].resize(prev_rect, hub, rq, context);
-        let (small_half_width, big_half_width) = halves(rect.width() as i32 - 2 * side);
-        let library_label_rect = rect![rect.min.x + side, rect.min.y,
-                                       rect.min.x + side + small_half_width, rect.max.y];
-        self.children[1].resize(library_label_rect, hub, rq, context);
-        let page_label_rect = rect![rect.max.x - side - big_half_width, rect.min.y,
-                                    rect.max.x - side, rect.max.y];
-
-        self.children[2].resize(page_label_rect, hub, rq, context);
-        let next_rect = rect![rect.max - side, rect.max];
-        self.children[3].resize(next_rect, hub, rq, context);
+        let [library, center, page] = Self::slots(rect);
+        self.children[1].resize(library, hub, rq, context);
+        self.children[2].resize(page, hub, rq, context);
+        self.children[3].resize(center, hub, rq, context);
+        self.children[4].resize(rect![rect.max - side, rect.max], hub, rq, context);
         self.rect = rect;
     }
 

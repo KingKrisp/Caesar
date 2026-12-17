@@ -100,6 +100,7 @@ impl Index<IntermKind> for Intermissions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Settings {
+    pub system_font: String,
     pub selected_library: usize,
     pub keyboard_layout: String,
     pub frontlight: bool,
@@ -499,6 +500,7 @@ impl Default for BatterySettings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            system_font: "Noto Serif".into(),
             selected_library: 0,
             libraries: vec![
                 LibrarySettings {

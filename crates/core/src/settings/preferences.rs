@@ -8,8 +8,8 @@ use crate::metadata::TextAlign;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum Preference {
-    Frontlight, Brightness, Warmth, Inverted, Rotation, SleepCover, Sleep, PowerOff, AutoShare,
-    TimeFormat, DateFormat, Keyboard, FontFamily, FontSize, Margin, LineHeight, Alignment,
+    Rotation, SleepCover, Sleep, PowerOff, AutoShare,
+    TimeFormat, DateFormat, Keyboard, SystemFont, FontFamily, FontSize, Margin, LineHeight, Alignment,
     IgnoreCss, Continuous, Refresh, RefreshInverted, Thumbnails, FirstColumn, SecondColumn,
     StartupImport, UsbImport, AddressBar, NavigationBar, StripWidth, CornerWidth,
     Bind(Binding), ResetBindings,
@@ -22,55 +22,16 @@ impl Preference {
     pub fn label(self) -> &'static str {
         use Preference::*;
         match self {
-            Frontlight => "Frontlight", Brightness => "Brightness", Warmth => "Warmth", Inverted => "Dark mode",
-            Rotation => "Screen orientation", SleepCover => "Sleep when cover closes", Sleep => "Sleep after inactivity",
-            PowerOff => "Power off while asleep", AutoShare => "Connect USB automatically",
-            TimeFormat => "Clock format", DateFormat => "Date format", Keyboard => "Keyboard layout",
-            FontFamily => "Reading font", FontSize => "Font size", Margin => "Side margins",
+            Rotation => "Orientation", SleepCover => "Sleep when cover closes", Sleep => "Sleep after",
+            PowerOff => "Power off after sleep", AutoShare => "Connect USB automatically",
+            TimeFormat => "Time format", DateFormat => "Date format", Keyboard => "Keyboard layout",
+            SystemFont => "System font", FontFamily => "Reading font", FontSize => "Font size", Margin => "Side margins",
             LineHeight => "Line spacing", Alignment => "Text alignment", IgnoreCss => "Override book styles",
-            Continuous => "Continuous PDF paging", Refresh => "Screen refresh", RefreshInverted => "Dark mode screen refresh",
-            Thumbnails => "Book thumbnails", FirstColumn => "Book labels", SecondColumn => "Book details",
-            StartupImport => "Scan for books at startup", UsbImport => "Scan after USB disconnects", AddressBar => "Folder path bar",
+            Continuous => "Continuous PDF paging", Refresh => "Screen refresh", RefreshInverted => "Refresh in dark mode",
+            Thumbnails => "Book covers", FirstColumn => "Book labels", SecondColumn => "Book details",
+            StartupImport => "Scan for books at startup", UsbImport => "Scan after USB disconnects", AddressBar => "Folder path",
             NavigationBar => "Folder navigation", StripWidth => "Edge touch area",
             CornerWidth => "Corner touch area", Bind(binding) => binding.label(), ResetBindings => "Reset gestures and shortcuts",
-        }
-    }
-
-    pub fn help(self) -> &'static [&'static str] {
-        use Preference::*;
-        match self {
-            Frontlight => &["Turn the screen's built-in light on or off."],
-            Brightness => &["Adjust how brightly the screen is lit."],
-            Warmth => &["Higher values give the light a warmer, amber tone."],
-            Inverted => &["Use light text on a dark background."],
-            Rotation => &["Choose portrait or landscape screen orientation."],
-            SleepCover => &["Closing a compatible magnetic cover puts the reader to sleep."],
-            Sleep => &["Put the reader to sleep after this long without input."],
-            PowerOff => &["Turn off after sleeping for this long.", "Turning it back on requires a full startup."],
-            AutoShare => &["Share storage with a connected computer without a prompt.", "The reading app must be running to detect USB."],
-            TimeFormat => &["Choose how the time appears in the top bar."],
-            DateFormat => &["Choose how dates appear on the reader."],
-            Keyboard => &["Choose the on-screen keyboard layout."],
-            FontFamily => &["Font used for books without saved reading settings."],
-            FontSize => &["Text size in points for books without saved settings."],
-            Margin => &["Space at each side of the page, in millimetres."],
-            LineHeight => &["Space between lines, relative to the text size."],
-            Alignment => &["Justified text lines up with both page edges."],
-            IgnoreCss => &["Use the reader's formatting instead of the book's styles."],
-            Continuous => &["For PDFs and other fixed-layout documents fitted to width.", "Continue down the page before moving to the next page."],
-            Refresh | RefreshInverted => &["A full refresh briefly flashes to clear faded text.", "More often reduces ghosting; less often flashes less."],
-            Thumbnails => &["Show cover previews alongside books in the library."],
-            FirstColumn => &["Choose the main label shown for each book."],
-            SecondColumn => &["Show reading progress or publication year beside each book."],
-            StartupImport => &["Look for added or removed books when the app starts."],
-            UsbImport => &["Update the library after you finish transferring files."],
-            AddressBar => &["Show the current folder path in the library."],
-            NavigationBar => &["Show folders for browsing your library."],
-            StripWidth => &["Width of the touch areas along the screen edges.", "Measured as a share of the screen's shorter side."],
-            CornerWidth => &["Size of the triangular touch areas in the corners.", "Measured as a share of the screen's shorter side."],
-            Bind(binding) if binding.is_global() => &["Applies throughout Caesar."],
-            Bind(_) => &[],
-            ResetBindings => &["Restore the original reading and global shortcut actions."],
         }
     }
 
@@ -80,14 +41,13 @@ impl Preference {
         if let Value::Number(v) = value {
             let n = number(*v);
             return match self {
-                Brightness | Warmth => format!("{}%", n),
                 Sleep if *v == 0. => "Never".into(),
                 Sleep => format!("{} {}", n, if *v == 1. { "minute" } else { "minutes" }),
                 PowerOff if *v == 0. => "Never".into(),
                 PowerOff => format!("{} {}", n, if *v == 1. { "day" } else { "days" }),
-                Refresh | RefreshInverted if *v == 0. => "No periodic refresh".into(),
-                Refresh | RefreshInverted if *v == 1. => "Every page turn".into(),
-                Refresh | RefreshInverted => format!("Every {} page turns", n),
+                Refresh | RefreshInverted if *v == 0. => "Never".into(),
+                Refresh | RefreshInverted if *v == 1. => "Every page".into(),
+                Refresh | RefreshInverted => format!("Every {} pages", n),
                 FontSize => format!("{} pt", n), Margin => format!("{} mm", n),
                 LineHeight => format!("{}×", n),
                 StripWidth | CornerWidth => format!("{}%", number(*v * 50.)),
@@ -100,13 +60,12 @@ impl Preference {
     pub fn current(self, s: &Settings) -> Value {
         use Preference::*;
         match self {
-            Frontlight => Value::Bool(s.frontlight), Brightness => Value::Number(s.frontlight_levels.intensity),
-            Warmth => Value::Number(s.frontlight_levels.warmth), Inverted => Value::Bool(s.inverted),
             Rotation => Value::Text(match s.rotation_lock { Some(RotationLock::Portrait) => "Portrait",
                 Some(RotationLock::Landscape) => "Landscape",
                 _ if crate::device::CURRENT_DEVICE.has_gyroscope() => "Automatic", _ => "Portrait" }.to_string()),
             SleepCover => Value::Bool(s.sleep_cover), Sleep => Value::Number(s.auto_suspend), PowerOff => Value::Number(s.auto_power_off),
             AutoShare => Value::Bool(s.auto_share), TimeFormat => Value::Text(s.time_format.clone()), DateFormat => Value::Text(s.date_format.clone()),
+            SystemFont => Value::Text(s.system_font.clone()),
             Keyboard => Value::Text(s.keyboard_layout.clone()), FontFamily => Value::Text(s.reader.font_family.clone()),
             FontSize => Value::Number(s.reader.font_size), Margin => Value::Number(s.reader.margin_width as f32),
             LineHeight => Value::Number(s.reader.line_height), Alignment => Value::Text(s.reader.text_align.to_string()),
@@ -137,8 +96,6 @@ pub fn apply(settings: &mut Settings, preference: Preference, value: &Value) -> 
     use Preference::*;
     use Value::*;
     match (preference, value) {
-        (Frontlight, Bool(v)) => settings.frontlight = *v,
-        (Inverted, Bool(v)) => settings.inverted = *v,
         (SleepCover, Bool(v)) => settings.sleep_cover = *v,
         (AutoShare, Bool(v)) => settings.auto_share = *v,
         (IgnoreCss, Bool(v)) => settings.reader.ignore_document_css = *v,
@@ -148,8 +105,6 @@ pub fn apply(settings: &mut Settings, preference: Preference, value: &Value) -> 
         (AddressBar, Bool(v)) => settings.home.address_bar = *v,
         (NavigationBar, Bool(v)) => settings.home.navigation_bar = *v,
         (Thumbnails, Bool(v)) => settings.libraries[settings.selected_library].thumbnail_previews = *v,
-        (Brightness, Number(v)) if v.is_finite() && (0.0..=100.0).contains(v) => settings.frontlight_levels.intensity = *v,
-        (Warmth, Number(v)) if v.is_finite() && (0.0..=100.0).contains(v) => settings.frontlight_levels.warmth = *v,
         (Sleep, Number(v)) if v.is_finite() && (0.0..=1440.0).contains(v) => settings.auto_suspend = *v,
         (PowerOff, Number(v)) if v.is_finite() && (0.0..=365.0).contains(v) => settings.auto_power_off = *v,
         (FontSize, Number(v)) if v.is_finite() && (5.0..=40.0).contains(v) => settings.reader.font_size = *v,
@@ -160,6 +115,7 @@ pub fn apply(settings: &mut Settings, preference: Preference, value: &Value) -> 
         (StripWidth, Number(v)) if v.is_finite() && (0.1..=0.9).contains(v) => settings.reader.strip_width = *v,
         (CornerWidth, Number(v)) if v.is_finite() && (0.1..=0.9).contains(v) => settings.reader.corner_width = *v,
         (Keyboard, Text(v)) if !v.is_empty() => settings.keyboard_layout = v.clone(),
+        (SystemFont, Text(v)) if !v.trim().is_empty() => settings.system_font = v.clone(),
         (FontFamily, Text(v)) if !v.is_empty() => settings.reader.font_family = v.clone(),
         (TimeFormat, Text(v)) if ["%H:%M", "%I:%M %p"].contains(&v.as_str()) => settings.time_format = v.clone(),
         (DateFormat, Text(v)) if ["%A, %B %-d, %Y", "%Y-%m-%d", "%d/%m/%Y"].contains(&v.as_str()) => settings.date_format = v.clone(),
@@ -208,11 +164,10 @@ mod tests {
 
     #[test]
     fn preference_values_show_units_and_refresh_meaning() {
-        assert_eq!(Preference::Refresh.value_label(&Value::Number(10.)), "Every 10 page turns");
-        assert_eq!(Preference::Refresh.value_label(&Value::Number(0.)), "No periodic refresh");
+        assert_eq!(Preference::Refresh.value_label(&Value::Number(10.)), "Every 10 pages");
+        assert_eq!(Preference::Refresh.value_label(&Value::Number(0.)), "Never");
         assert_eq!(Preference::Sleep.value_label(&Value::Number(0.)), "Never");
         assert_eq!(Preference::PowerOff.value_label(&Value::Number(1.5)), "1.5 days");
-        assert_eq!(Preference::Brightness.value_label(&Value::Number(10.)), "10%");
         assert_eq!(Preference::StripWidth.value_label(&Value::Number(0.6)), "30%");
         assert_eq!(Preference::Margin.value_label(&Value::Number(8.)), "8 mm");
     }
@@ -232,8 +187,8 @@ mod tests {
     fn rejects_invalid_values_without_changing_preferences() {
         let mut settings = Settings::default();
         let original = toml::to_string(&settings).unwrap();
-        for (preference, value) in [(Preference::Brightness, Value::Number(101.)),
-            (Preference::Brightness, Value::Number(f32::NAN)), (Preference::Sleep, Value::Number(-1.)),
+        for (preference, value) in [(Preference::Refresh, Value::Number(101.)),
+            (Preference::Refresh, Value::Number(f32::NAN)), (Preference::Sleep, Value::Number(-1.)),
             (Preference::CornerWidth, Value::Number(1.)), (Preference::FontSize, Value::Number(0.)),
             (Preference::Rotation, Value::Text("invalid".into())),
             (Preference::Bind(Binding::GlobalLight), Value::Action(Action::NextPage))] {
@@ -245,7 +200,10 @@ mod tests {
     #[test]
     fn settings_and_bindings_survive_immediate_save_and_reload() {
         let mut settings = Settings::default();
-        apply(&mut settings, Preference::Brightness, &Value::Number(70.)).unwrap();
+        assert_eq!(settings.system_font, "Noto Serif");
+        let reading_font = settings.reader.font_family.clone();
+        apply(&mut settings, Preference::SystemFont, &Value::Text("Noto Sans".into())).unwrap();
+        apply(&mut settings, Preference::SleepCover, &Value::Bool(false)).unwrap();
         apply(&mut settings, Preference::Sleep, &Value::Number(5.)).unwrap();
         apply(&mut settings, Preference::Bind(Binding::TapEast), &Value::Action(Action::Disabled)).unwrap();
         let directory = std::env::temp_dir().join(format!("caesar-settings-{}-{}", std::process::id(), chrono::Local::now().timestamp_nanos_opt().unwrap()));
@@ -254,7 +212,9 @@ mod tests {
         fs::write(&path, "old settings").unwrap();
         save(&settings, &path).unwrap();
         let loaded: Settings = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(loaded.frontlight_levels.intensity, 70.);
+        assert_eq!(loaded.system_font, "Noto Sans");
+        assert_eq!(loaded.reader.font_family, reading_font);
+        assert!(!loaded.sleep_cover);
         assert_eq!(loaded.auto_suspend, 5.);
         assert_eq!(loaded.controls.action(Binding::TapEast), Action::Disabled);
         let saved = fs::read_to_string(&path).unwrap();

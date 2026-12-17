@@ -1,14 +1,13 @@
-use crate::device::CURRENT_DEVICE;
-use crate::geom::{Rectangle, Dir, CycleDir};
-use crate::font::{Fonts, font_from_style, NORMAL_STYLE};
-use crate::framebuffer::{Framebuffer, UpdateMode};
-use super::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData};
 use super::icon::Icon;
 use super::preset::Preset;
-use crate::gesture::GestureEvent;
-use crate::settings::LightPreset;
+use super::{Bus, Event, Hub, Id, RenderData, RenderQueue, View, ID_FEEDER};
 use crate::color::WHITE;
 use crate::context::Context;
+use crate::font::Fonts;
+use crate::framebuffer::{Framebuffer, UpdateMode};
+use crate::geom::{CycleDir, Dir, Rectangle};
+use crate::gesture::GestureEvent;
+use crate::settings::LightPreset;
 
 pub struct PresetsList {
     id: Id,
@@ -27,92 +26,88 @@ impl PresetsList {
         }
     }
 
-    pub fn update(&mut self, presets: &[LightPreset], rq: &mut RenderQueue, fonts: &mut Fonts) {
-        let dpi = CURRENT_DEVICE.dpi;
-        let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
-        let x_height = font.x_heights.0 as i32;
-        let preset_height = 4 * x_height;
-        let padding = font.em() as i32;
-        let preset_width = font.plan(&presets[0].name(), None, None).width + padding;
-        let max_per_line = (self.rect.width() as i32 + padding) / (preset_width + padding);
+    pub fn page(&self) -> usize {
+        self.current_page
+    }
 
+    pub fn update(&mut self, presets: &[LightPreset], page: usize) {
+        let width = self.rect.width() as i32;
+        let arrow = (self.rect.height() as i32 * 2 / 3).min(width / 4);
+        let slot = self.rect.height() as i32 * 3 / 2;
+        let paged = presets.len() as i32 * slot > width;
+        let margin = if paged { arrow } else { 0 };
+        let available = width - 2 * margin;
+        let count = (available / slot.max(1)).max(1) as usize;
         self.pages.clear();
-        let mut children = Vec::new();
-
-        let presets_count = presets.len() as i32;
-        let first_line_count = max_per_line.min(presets_count);
-        let mut item_index = 0;
-        let mut index = 0;
-
-        let dx = (self.rect.width() as i32 - (first_line_count * preset_width +
-                                              (first_line_count - 1) * padding)) / 2;
-
-        while index < presets_count {
-            let position = item_index % max_per_line;
-            let x = self.rect.min.x + dx + position * (preset_width + padding);
-            let preset_rect = rect![x, self.rect.max.y - preset_height,
-                                    x + preset_width, self.rect.max.y];
-            let child: Box<dyn View> = if (position == 0 && index > 0) || (position == max_per_line - 1 &&
-                                                           index < presets_count - 1) {
-                let dir = if position == 0 { CycleDir::Previous } else { CycleDir::Next };
-                Box::new(Icon::navigation(preset_rect, dir, Event::Page).without_page_hold())
-            } else {
-                let name = presets[index as usize].name();
-                let preset = Preset::new(preset_rect, name, index as usize);
-                index += 1;
-                Box::new(preset)
-            };
-
-            children.push(child);
-            item_index += 1;
-
-            if item_index % max_per_line == 0 || index == presets_count {
-                self.pages.push(children);
-                children = Vec::new();
+        for (n, group) in presets.chunks(count).enumerate() {
+            let mut children: Vec<Box<dyn View>> = Vec::new();
+            let bounds = |x, w| rect![x, self.rect.min.y, x + w, self.rect.max.y];
+            let left = self.rect.min.x;
+            if n > 0 {
+                children.push(Box::new(
+                    Icon::navigation(bounds(left, arrow), CycleDir::Previous, Event::Page).without_page_hold(),
+                ));
             }
+            let item = available / group.len() as i32;
+            for (i, preset) in group.iter().enumerate() {
+                let x = left + margin + i as i32 * item;
+                children.push(Box::new(Preset::new(bounds(x, item), preset.name(), n * count + i)));
+            }
+            if (n + 1) * count < presets.len() {
+                children.push(Box::new(
+                    Icon::navigation(bounds(self.rect.max.x - arrow, arrow), CycleDir::Next, Event::Page)
+                        .without_page_hold(),
+                ));
+            }
+            self.pages.push(children);
         }
-
-        self.current_page = self.current_page.min(self.pages.len().saturating_sub(1));
-
-        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+        if self.pages.is_empty() {
+            self.pages.push(Vec::new());
+        }
+        self.current_page = page.min(self.pages.len() - 1);
     }
 
     pub fn set_current_page(&mut self, dir: CycleDir) {
         match dir {
             CycleDir::Next if self.current_page < self.pages.len() - 1 => {
                 self.current_page += 1;
-            },
+            }
             CycleDir::Previous if self.current_page > 0 => {
                 self.current_page -= 1;
-            },
+            }
             _ => (),
         }
     }
 }
 
 impl View for PresetsList {
-    fn handle_event(&mut self, evt: &Event, _hub: &Hub, _bus: &mut Bus, rq: &mut RenderQueue, _context: &mut Context) -> bool {
+    fn handle_event(
+        &mut self,
+        evt: &Event,
+        _hub: &Hub,
+        _bus: &mut Bus,
+        rq: &mut RenderQueue,
+        _context: &mut Context,
+    ) -> bool {
         match *evt {
-            Event::Gesture(GestureEvent::Swipe { dir, start, .. }) if self.rect.includes(start) => {
-                match dir {
-                    Dir::West => {
-                        self.set_current_page(CycleDir::Next);
-                        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
-                        true
-                    },
-                    Dir::East => {
-                        self.set_current_page(CycleDir::Previous);
-                        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
-                        true
-                    },
-                    _ => false,
+            Event::Gesture(GestureEvent::Swipe { dir, start, .. }) if self.rect.includes(start) => match dir {
+                Dir::West => {
+                    self.set_current_page(CycleDir::Next);
+                    rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+                    true
                 }
+                Dir::East => {
+                    self.set_current_page(CycleDir::Previous);
+                    rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+                    true
+                }
+                _ => false,
             },
             Event::Page(dir) => {
                 self.set_current_page(dir);
                 rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
                 true
-            },
+            }
             _ => false,
         }
     }

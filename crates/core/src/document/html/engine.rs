@@ -1684,9 +1684,13 @@ impl Engine {
                                    .get_mut(*font_kind, *font_style, *font_weight);
                     let font_size = (scale_factor * *font_size as f32) as u32;
                     let position = Point::from(scale_factor * Vec2::from(*position));
-                    let plan = plan.scale(scale_factor);
+                    let scaled;
+                    let plan = if scale_factor == 1.0 { plan } else {
+                        scaled = plan.scale(scale_factor);
+                        &scaled
+                    };
                     font.set_size(font_size, self.dpi);
-                    font.render(&mut fb, *color, &plan, position);
+                    font.render(&mut fb, *color, plan, position);
                 },
                 DrawCommand::Image(ImageCommand { position, path, scale, .. }) => {
                     if let Ok(buf) = resource_fetcher.fetch(path) {

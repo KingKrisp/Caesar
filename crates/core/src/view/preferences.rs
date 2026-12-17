@@ -1,3 +1,4 @@
+mod system_info;
 use std::path::Path;
 use crate::color::WHITE;
 use crate::context::Context;
@@ -11,15 +12,13 @@ use crate::settings::{SETTINGS_PATH, RotationLock};
 use crate::settings::controls::{Action, Binding};
 use crate::settings::preferences::{self, Preference, Value};
 use crate::unit::scale_by_dpi;
-use super::{Align, Bus, EntryId, Event, Hub, Id, ID_FEEDER, RenderData, RenderQueue, View, ViewId, SMALL_BAR_HEIGHT};
+use super::{Bus, EntryId, Event, Hub, Id, ID_FEEDER, RenderData, RenderQueue, View, ViewId, SMALL_BAR_HEIGHT};
 use super::button::Button;
-use super::label::Label;
 use super::notification::Notification;
 use super::top_bar::TopBar;
 use super::common::{add_pagination, toggle_main_menu, toggle_battery_menu, toggle_clock_menu};
 
-const SECTIONS: &[&str] = &["Display and light", "Sleep, clock and USB", "Reading defaults", "Library",
-                           "Reading controls", "Global shortcuts", "Device and storage"];
+const SECTIONS: &[&str] = &["Display", "Power", "Reading", "Library", "Reading controls", "Shortcuts", "System"];
 
 use Binding::*;
 const CONTROL_GROUPS: &[(&str, &[Binding])] = &[
@@ -55,15 +54,22 @@ struct Row {
     title: String,
     event: Option<Event>,
     value: Option<String>,
+    mark: Option<&'static str>,
+    free_fraction: Option<f32>,
 }
 
 impl Row {
+    fn info(title: &str, value: String) -> Self {
+        Self { free_fraction: None, title: title.into(), event: None, value: Some(value), mark: None }
+    }
+
     fn select(title: impl Into<String>, entry: EntryId) -> Self {
-        Self { title: title.into(), event: Some(Event::Select(entry)), value: None }
+        Self { free_fraction: None, title: title.into(), event: Some(Event::Select(entry)), value: None, mark: Some("angle-right-small") }
     }
 }
 
 pub struct Preferences {
+    info: bool,
     id: Id,
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
@@ -88,9 +94,17 @@ fn texts(values: &[&str]) -> Vec<(String, Value)> {
 
 impl Preferences {
     pub fn new(rect: Rectangle, rq: &mut RenderQueue, context: &mut Context) -> Self {
+        Self::build(rect, rq, context, false)
+    }
+
+    pub fn system_info(rect: Rectangle, rq: &mut RenderQueue, context: &mut Context) -> Self {
+        Self::build(rect, rq, context, true)
+    }
+
+    fn build(rect: Rectangle, rq: &mut RenderQueue, context: &mut Context, info: bool) -> Self {
         if context.settings.frontlight { context.settings.frontlight_levels = context.frontlight.levels(); }
         context.settings.inverted = context.fb.inverted();
-        let mut view = Self { id: ID_FEEDER.next(), rect, children: Vec::new(),
+        let mut view = Self { info, id: ID_FEEDER.next(), rect, children: Vec::new(),
             section: None, group: None, choice: None, action_group: None,
             page: 0, pages: 0, section_page: 0, return_page: 0, choice_page: 0 };
         view.rebuild(rq, context);
@@ -100,12 +114,9 @@ impl Preferences {
     fn items(&self) -> Vec<Preference> {
         use Preference::*;
         match self.section {
-            Some(0) => {
-                let mut items = vec![Frontlight, Brightness, Inverted, Rotation, Refresh, RefreshInverted];
-                if CURRENT_DEVICE.frontlight_kind() != crate::device::FrontlightKind::Standard { items.insert(2, Warmth); }
-                items
-            },
-            Some(1) => vec![SleepCover, Sleep, PowerOff, AutoShare, TimeFormat, DateFormat, Keyboard],
+            Some(0) => vec![SystemFont, Rotation, Refresh, RefreshInverted],
+            Some(1) => vec![Sleep, SleepCover, PowerOff],
+            Some(6) => vec![TimeFormat, DateFormat, Keyboard, AutoShare],
             Some(2) => vec![FontFamily, FontSize, Margin, LineHeight, Alignment, IgnoreCss, Continuous],
             Some(3) => vec![Thumbnails, FirstColumn, SecondColumn, StartupImport, UsbImport, AddressBar, NavigationBar],
             Some(4) => match self.group {
@@ -121,17 +132,21 @@ impl Preferences {
     fn options(&self, preference: Preference, context: &Context) -> Vec<(String, Value)> {
         use Preference::*;
         match preference {
-            Frontlight | Inverted | SleepCover | AutoShare | IgnoreCss | Continuous | Thumbnails |
+            SleepCover | AutoShare | IgnoreCss | Continuous | Thumbnails |
             StartupImport | UsbImport | AddressBar | NavigationBar => vec![("Off".into(), Value::Bool(false)), ("On".into(), Value::Bool(true))],
-            Brightness | Warmth => numbers(&(0..=10).map(|n| n as f32 * 10.0).collect::<Vec<_>>()),
             Rotation => if CURRENT_DEVICE.has_gyroscope() { texts(&["Automatic", "Portrait", "Landscape"]) }
                         else { texts(&["Portrait", "Landscape"]) },
             Sleep => numbers(&[0., 1., 2., 5., 10., 15., 30., 60.]),
             PowerOff => numbers(&[0., 1., 3., 7., 14.]),
-            TimeFormat => vec![("24-hour clock".into(), Value::Text("%H:%M".into())), ("12-hour clock".into(), Value::Text("%I:%M %p".into()))],
+            TimeFormat => vec![("24-hour".into(), Value::Text("%H:%M".into())), ("12-hour".into(), Value::Text("%I:%M %p".into()))],
             DateFormat => vec![("Long date".into(), Value::Text("%A, %B %-d, %Y".into())),
                               ("YYYY-MM-DD".into(), Value::Text("%Y-%m-%d".into())), ("DD/MM/YYYY".into(), Value::Text("%d/%m/%Y".into()))],
             Keyboard => context.keyboard_layouts.keys().map(|v| (v.clone(), Value::Text(v.clone()))).collect(),
+            SystemFont => {
+                let mut names = crate::font::family_names(&context.settings.reader.font_path).unwrap_or_default();
+                names.extend(["Noto Serif", "Noto Sans", "Libertinus Serif"].map(String::from));
+                names.into_iter().map(|name| (name.clone(), Value::Text(name))).collect()
+            },
             FontFamily => {
                 let mut names = crate::font::family_names("fonts").unwrap_or_default();
                 names.extend(crate::font::family_names(&context.settings.reader.font_path).unwrap_or_default());
@@ -175,34 +190,20 @@ impl Preferences {
                     if matches!(value, Value::Number(_)) {
                         text = preference.value_label(&value);
                     }
-                    if value == current {
-                        text = format!("✓ {}", text);
-                    }
-                    Row::select(text, EntryId::SettingsApply(index))
+                    let mut row = Row::select(text, EntryId::SettingsApply(index));
+                    row.mark = (value == current).then_some("check_mark-small");
+                    row
                 }).collect();
             if matches!(preference, Preference::Bind(binding) if !binding.is_global()) && self.action_group.is_none() {
                 if let Value::Action(action) = current {
                     if !matches!(action, Action::Default | Action::Disabled) {
-                        rows.insert(0, Row { title: format!("Current action: {}", action.label()), event: None, value: None });
+                        rows.insert(0, Row::info("Current action", action.label().into()));
                     }
                 }
                 rows.extend(ACTION_GROUPS.iter().enumerate()
                     .map(|(i, (name, _))| Row::select(*name, EntryId::SettingsActions(i))));
             }
             return rows;
-        }
-        if self.section == Some(6) {
-            let mut info = vec![format!("Caesar {}", env!("CARGO_PKG_VERSION")),
-                format!("Device: Kobo {}", CURRENT_DEVICE.model),
-                format!("Notes: {}", context.library.home.join(&context.settings.notes_path).display()),
-                format!("Screenshots: {}", context.library.home.join(&context.settings.screenshot_path).display()),
-                format!("Sketches: {}", context.library.home.join(&context.settings.sketch.save_path).display())];
-            if let Ok(stats) = nix::sys::statvfs::statvfs(&context.library.home) {
-                let free = stats.blocks_available() as f64 * stats.fragment_size() as f64 / 1073741824.0;
-                info.insert(2, format!("Free library storage: {:.2} GiB", free));
-            }
-            if let Ok(capacity) = context.battery.capacity() { info.insert(2, format!("Battery: {:.0}%", capacity[0])); }
-            return info.into_iter().map(|title| Row { title, event: None, value: None }).collect();
         }
         if self.section.is_none() {
             return SECTIONS.iter().enumerate()
@@ -218,11 +219,21 @@ impl Preferences {
             let mut row = Row::select(preference.label(), EntryId::SettingsChoose(index));
             if preference != Preference::ResetBindings {
                 let current = preference.current(&context.settings);
+                // Read the selected family directly. Only scan font files in the picker.
+                if matches!(preference, Preference::SystemFont | Preference::FontFamily) {
+                    row.value = Some(current.label());
+                    return row;
+                }
+                let options = self.options(preference, context);
+                if !matches!(preference, Preference::Bind(_)) && options.len() == 2 {
+                    row.mark = None;
+                }
                 row.value = Some(match (preference, &current) {
                     (Preference::Bind(binding), Value::Action(Action::Default)) =>
                         binding.default_label(&context.settings).to_string(),
                     (Preference::Bind(_), _) => preference.value_label(&current),
-                    _ => self.options(preference, context).into_iter().find(|(_, value)| *value == current)
+                    (Preference::TimeFormat, Value::Text(format)) if format == "%I:%M %P" => "12-hour".into(),
+                    _ => options.into_iter().find(|(_, value)| *value == current)
                         .map_or_else(|| preference.value_label(&current), |(label, value)| {
                             if matches!(value, Value::Number(_)) { preference.value_label(&value) } else { label }
                         }),
@@ -237,9 +248,8 @@ impl Preferences {
         self.children.clear();
         let rect = self.rect;
         let bar = scale_by_dpi(SMALL_BAR_HEIGHT, CURRENT_DEVICE.dpi) as i32;
-        let row_height = bar * 4 / 5;
-        let gap = (bar / 18).max(1);
-        let title = if let Some(group) = self.action_group {
+        let row_height = if self.choice.is_some() { bar * 4 / 5 } else { bar };
+        let title = if self.info { "System info" } else if let Some(group) = self.action_group {
             ACTION_GROUPS[group].0
         } else if let Some(preference) = self.choice {
             preference.label()
@@ -248,31 +258,15 @@ impl Preferences {
         } else {
             self.section.map_or("Settings", |s| SECTIONS[s as usize])
         };
-        self.children.push(Box::new(TopBar::new(rect![rect.min.x, rect.min.y, rect.max.x, rect.min.y + bar],
+        self.children.push(Box::new(TopBar::new(rect![rect.min.x, rect.min.y, rect.max.x, rect.min.y + 2 * bar],
             Event::Back, title.to_string(), context)));
 
-        let mut y = rect.min.y + bar;
-        let binding_title = [self.choice.map_or("", Preference::label)];
-        let descriptions: &[&str] = if self.action_group.is_some() {
-            &binding_title
-        } else if let Some(preference) = self.choice {
-            preference.help()
-        } else {
-            match (self.section, self.group) {
-                (Some(2), _) => &["Saved book settings take priority over these defaults."],
-                (Some(5), _) => &["Tap opposite corners with two fingers.",
-                                  "Two-finger center tap always opens Settings."],
-                _ => &[],
-            }
-        };
-        for text in descriptions {
-            self.children.push(Box::new(Label::new(rect![rect.min.x, y, rect.max.x, y + row_height],
-                (*text).into(), Align::Center)));
-            y += row_height;
-        }
-
-        let rows = self.rows(context);
+        let mut y = rect.min.y + 2 * bar;
+        let rows = if self.info { system_info::rows(context) } else { self.rows(context) };
         let available = rect.max.y - y;
+        // Avoid a second page when a small reduction keeps every target comfortably tappable.
+        let fit = available / rows.len().max(1) as i32;
+        let row_height = if self.info { fit.clamp(bar * 2 / 5, bar) } else { row_height.min(fit.max(bar * 4 / 5)) };
         let per_page = if rows.len() <= (available / row_height).max(1) as usize {
             rows.len().max(1)
         } else {
@@ -281,23 +275,23 @@ impl Preferences {
         self.pages = rows.len().div_ceil(per_page);
         self.page = self.page.min(self.pages.saturating_sub(1));
         for row in rows.into_iter().skip(self.page * per_page).take(per_page) {
-            let bounds = rect![rect.min.x + gap, y + gap, rect.max.x - gap, y + row_height - gap];
-            self.children.push(match row.event {
-                Some(event) => {
-                    let mut button = Button::new(bounds, event, row.title);
-                    if let Some(value) = row.value {
-                        button = button.with_value(value);
-                    }
-                    Box::new(button) as Box<dyn View>
-                },
-                None => Box::new(Label::new(bounds, row.title, Align::Center)) as Box<dyn View>,
-            });
+            let bounds = rect![rect.min.x, y, rect.max.x, y + row_height];
+            let disabled = row.event.is_none();
+            let mut button = Button::new(bounds, row.event.unwrap_or(Event::Back), row.title)
+                .list_row(row.mark).disabled(disabled);
+            if let Some(value) = row.value {
+                button = button.with_value(value);
+            }
+            if let Some(fraction) = row.free_fraction {
+                button = button.with_meter(fraction);
+            }
+            self.children.push(Box::new(button));
             y += row_height;
         }
 
         add_pagination(&mut self.children,
             rect![rect.min.x, rect.max.y - bar, rect.max.x, rect.max.y], self.page, self.pages);
-        rq.add(RenderData::new(self.id, rect, UpdateMode::Full));
+        rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
     }
 
     fn choose(&mut self, index: usize, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
@@ -310,20 +304,21 @@ impl Preferences {
         let mut settings = context.settings.clone();
         if settings.frontlight { settings.frontlight_levels = context.frontlight.levels(); }
         settings.inverted = context.fb.inverted();
+        let mut family = None;
         let result = preferences::apply(&mut settings, preference, &value)
+            .and_then(|_| {
+                if preference == Preference::SystemFont {
+                    family = Some(crate::font::FontFamily::interface(&settings.system_font, &settings.reader.font_path)?);
+                }
+                Ok(())
+            })
             .and_then(|_| preferences::save(&settings, Path::new(SETTINGS_PATH)));
         if let Err(error) = result {
             self.children.push(Box::new(Notification::new(format!("Couldn't save settings: {}", error), hub, rq, context)));
             return;
         }
+        if let Some(font) = family { context.fonts.system = font; }
         context.settings = settings;
-        context.fb.set_inverted(context.settings.inverted);
-        if context.settings.frontlight {
-            context.frontlight.set_intensity(context.settings.frontlight_levels.intensity);
-            context.frontlight.set_warmth(context.settings.frontlight_levels.warmth);
-        } else {
-            context.frontlight.set_intensity(0.0); context.frontlight.set_warmth(0.0);
-        }
         if preference == Preference::Rotation {
             let rotation = match context.settings.rotation_lock {
                 Some(RotationLock::Landscape) => Some(1), Some(RotationLock::Portrait) => Some(0), _ => None,
@@ -369,7 +364,9 @@ impl View for Preferences {
             },
             Event::Select(EntryId::SettingsChoose(index)) if self.choice.is_none() => {
                 if let Some(preference) = self.items().get(index).copied() {
-                    let options = self.options(preference, context);
+                    let options = if matches!(preference, Preference::SystemFont | Preference::FontFamily) {
+                        Vec::new()
+                    } else { self.options(preference, context) };
                     // Reading bindings show two quick actions alongside the full action categories.
                     if !matches!(preference, Preference::Bind(_)) && options.len() == 2 {
                         let current = preference.current(&context.settings);

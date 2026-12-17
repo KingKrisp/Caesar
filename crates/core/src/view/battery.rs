@@ -4,11 +4,9 @@ use crate::geom::{Rectangle, BorderSpec, CornerSpec};
 use crate::color::{BLACK, WHITE, BATTERY_FILL};
 use super::{View, ViewId, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData};
 use super::{THICKNESS_LARGE, THICKNESS_MEDIUM, BORDER_RADIUS_SMALL};
-use super::icon::ICONS_PIXMAPS;
 use crate::gesture::GestureEvent;
-use crate::battery::Status;
 use crate::unit::scale_by_dpi;
-use crate::font::Fonts;
+use crate::font::{Fonts, MD_SIZE, font_from_style};
 use crate::context::Context;
 
 const BUMP_HEIGHT: f32 = 5.0 * THICKNESS_LARGE;
@@ -20,25 +18,26 @@ pub struct Battery {
     id: Id,
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
-    status: Status,
     capacity: f32,
 }
 
 impl Battery {
-    pub fn new(rect: Rectangle, capacity: f32, status: Status) -> Battery {
+    pub fn new(rect: Rectangle, capacity: f32) -> Battery {
         Battery {
             id: ID_FEEDER.next(),
             rect,
             children: Vec::new(),
             capacity,
-            status,
         }
     }
 
     pub fn update(&mut self, rq: &mut RenderQueue, context: &mut Context) {
-        self.capacity = context.battery.capacity().map_or(self.capacity, |v| v[0]);
-        self.status = context.battery.status().map_or(self.status, |v| v[0]);
-        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+        if let Ok(levels) = context.battery.capacity() {
+            if self.capacity.round() != levels[0].round() {
+                self.capacity = levels[0];
+                rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+            }
+        }
     }
 }
 
@@ -57,7 +56,7 @@ impl View for Battery {
         }
     }
 
-    fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, _fonts: &mut Fonts) {
+    fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
         let dpi = CURRENT_DEVICE.dpi;
 
         let border_radius = scale_by_dpi(BORDER_RADIUS_SMALL, dpi) as i32;
@@ -81,7 +80,6 @@ impl View for Battery {
 
         let max_fill_width = batt_width - 2 * border_thickness;
         let fill_width = (self.capacity.clamp(0.0, 100.0) / 100.0 * max_fill_width as f32) as i32;
-        let fill_height = batt_height - 2 * border_thickness;
         let x_offset_edge = pt.x + border_thickness + fill_width;
         let x_offset_fill = x_offset_edge.saturating_sub(edge_width);
 
@@ -89,7 +87,8 @@ impl View for Battery {
                                               &CornerSpec::Uniform(border_radius),
                                               &BorderSpec { thickness: border_thickness as u16,
                                                             color: BLACK },
-                                              &|x, _| if x <= x_offset_fill { BATTERY_FILL }
+                                              &|x, y: i32| if x <= x_offset_fill || (x <= x_offset_edge &&
+                                                  (y - batt_rect.center().y).abs() <= batt_height / 3) { BATTERY_FILL }
                                                       else if x <= x_offset_edge { BLACK }
                                                       else { WHITE });
 
@@ -102,15 +101,16 @@ impl View for Battery {
                                                             color: BLACK },
                                               &WHITE);
 
-        pt = self.rect.min + pt!(dx, dy) + pt!(border_thickness);
-
-        if self.status.is_wired() {
-            let name = if self.status == Status::Charging { "plug" } else { "check_mark-small" };
-            let pixmap = ICONS_PIXMAPS.get(name).unwrap();
-            pt += pt!((max_fill_width - pixmap.width as i32) / 2,
-                      (fill_height - pixmap.height as i32) / 2);
-            fb.draw_blended_pixmap(pixmap, pt, BLACK);
+        let text = format!("{:.0}%", self.capacity.clamp(0.0, 100.0));
+        let font = font_from_style(fonts, &MD_SIZE, dpi);
+        let mut plan = font.plan(&text, None, None);
+        let available = max_fill_width - 2 * edge_width;
+        if plan.width > available {
+            font.set_size(MD_SIZE.size * available as u32 / plan.width as u32, dpi);
+            plan = font.plan(&text, None, None);
         }
+        let origin = batt_rect.center() - pt!(plan.width / 2, -(font.x_heights.1 as i32 / 2));
+        font.render(fb, BLACK, &plan, origin);
     }
 
     fn rect(&self) -> &Rectangle {

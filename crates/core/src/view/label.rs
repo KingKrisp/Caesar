@@ -7,7 +7,10 @@ use crate::geom::{Point, Rectangle};
 use crate::color::TEXT_NORMAL;
 use crate::context::Context;
 
+enum Typography { Normal, Heading, Caption, PanelTitle }
+
 pub struct Label {
+    typography: Typography,
     id: Id,
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
@@ -20,6 +23,7 @@ pub struct Label {
 impl Label {
     pub fn new(rect: Rectangle, text: String, align: Align) -> Label {
         Label {
+            typography: Typography::Normal,
             id: ID_FEEDER.next(),
             rect,
             children: Vec::new(),
@@ -28,6 +32,21 @@ impl Label {
             event: None,
             hold_event: None,
         }
+    }
+
+    pub fn panel_title(mut self) -> Self {
+        self.typography = Typography::PanelTitle;
+        self
+    }
+
+    pub fn heading(mut self) -> Self {
+        self.typography = Typography::Heading;
+        self
+    }
+
+    pub fn caption(mut self) -> Self {
+        self.typography = Typography::Caption;
+        self
     }
 
     pub fn event(mut self, event: Option<Event>) -> Label {
@@ -76,18 +95,39 @@ impl View for Label {
 
         fb.draw_rectangle(&self.rect, TEXT_NORMAL[0]);
 
-        let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
+        let inset = crate::unit::scale_by_dpi(44.0, dpi) as i32;
+        let mut style = NORMAL_STYLE;
+        let (align, color) = match self.typography {
+            Typography::PanelTitle => {
+                style = crate::font::MD_KIND;
+                style.size = 630;
+                (Align::Left(0), crate::color::BLACK)
+            },
+            Typography::Heading => {
+                let rule = rect![self.rect.min.x, self.rect.min.y, self.rect.max.x, self.rect.min.y+2];
+                fb.draw_rectangle(&rule, crate::color::BLACK);
+                style = crate::font::MD_KIND;
+                style.size = 710;
+                (Align::Left(inset), crate::color::BLACK)
+            },
+            Typography::Caption => {
+                style.size = 443;
+                (Align::Left(inset), crate::color::GRAY04)
+            },
+            Typography::Normal => (self.align.clone(), TEXT_NORMAL[1]),
+        };
+        let font = font_from_style(fonts, &style, dpi);
         let x_height = font.x_heights.0 as i32;
-        let padding = font.em() as i32;
+        let padding = if matches!(self.typography, Typography::Normal) { font.em() as i32 } else { 2 * inset };
         let max_width = self.rect.width() as i32 - padding;
 
         let plan = font.plan(&self.text, Some(max_width), None);
 
-        let dx = self.align.offset(plan.width, self.rect.width() as i32);
+        let dx = align.offset(plan.width, self.rect.width() as i32);
         let dy = (self.rect.height() as i32 - x_height) / 2;
         let pt = pt!(self.rect.min.x + dx, self.rect.max.y - dy);
 
-        font.render(fb, TEXT_NORMAL[1], &plan, pt);
+        font.render(fb, color, &plan, pt);
     }
 
     fn resize(&mut self, rect: Rectangle, _hub: &Hub, _rq: &mut RenderQueue, _context: &mut Context) {

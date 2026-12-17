@@ -865,9 +865,9 @@ impl Document for EpubDocument {
         let (index, start_offset) = self.vertebra_coordinates(offset)?;
 
         let page_index = self.page_index(offset, index, start_offset)?;
-        let page = self.cache.get(&index)?.get(page_index)?.clone();
+        let page = self.cache.get(&index)?.get(page_index)?;
 
-        let pixmap = self.engine.render_page(&page, scale, samples, &mut self.archive)?;
+        let pixmap = self.engine.render_page(page, scale, samples, &mut self.archive)?;
 
         Some((pixmap, offset))
     }

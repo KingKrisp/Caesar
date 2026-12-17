@@ -113,7 +113,7 @@ impl Notes {
     }
 
     fn button(&mut self, rect: Rectangle, event: Event, text: &str, disabled: bool) {
-        self.children.push(Box::new(Button::new(rect, event, text.to_string()).disabled(disabled)));
+        self.children.push(Box::new(Button::new(rect, event, text.to_string()).toolbar().disabled(disabled)));
     }
 
     fn rebuild(&mut self, buffer: Option<Buffer>, rq: &mut RenderQueue, context: &mut Context) {
@@ -122,7 +122,7 @@ impl Notes {
         let rect = self.rect;
         let bar = self.bar();
         let gap = (bar / 12).max(1);
-        let top = rect![rect.min.x, rect.min.y, rect.max.x, rect.min.y + bar];
+        let top = rect![rect.min.x, rect.min.y, rect.max.x, rect.min.y + 2 * bar];
         if let Some(document) = &self.document {
             self.children.push(Box::new(TopBar::new(top, Event::Back, editor_title(document), context)
                 .with_title_hold_event(|point| Event::Select(EntryId::NoteFile(usize::MAX, point)))));
@@ -130,14 +130,14 @@ impl Notes {
             for (i, (label, action)) in [("Heading", EntryId::NoteHeading), ("Bold", EntryId::NoteBold),
                                         ("Italic", EntryId::NoteItalic), ("Preview", EntryId::NotePreview),
                                         ("Save", EntryId::Save)].into_iter().enumerate() {
-                self.button(rect![rect.min.x + i as i32 * width + gap, rect.min.y + bar + gap,
-                                  rect.min.x + (i as i32 + 1) * width - gap, rect.min.y + 2 * bar - gap],
+                self.button(rect![rect.min.x + i as i32 * width + gap, rect.min.y + 2 * bar + gap,
+                                  rect.min.x + (i as i32 + 1) * width - gap, rect.min.y + 3 * bar - gap],
                             Event::Select(action), label, false);
             }
             let mut kb_rect = rect![rect.min.x, rect.max.y - 4 * bar, rect.max.x, rect.max.y];
             let keyboard = Keyboard::new(&mut kb_rect, false, context);
             let status = rect![rect.min.x, kb_rect.min.y - bar, rect.max.x, kb_rect.min.y];
-            let editor_rect = rect![rect.min.x + gap, rect.min.y + 2 * bar + gap,
+            let editor_rect = rect![rect.min.x + gap, rect.min.y + 3 * bar + gap,
                                     rect.max.x - gap, status.min.y - gap];
             let buffer = buffer.unwrap_or_else(|| Buffer::new(self.document.as_ref().unwrap().saved_text.clone()));
             self.children.push(Box::new(Editor::new(editor_rect, buffer, &mut context.fonts)));
@@ -154,23 +154,20 @@ impl Notes {
             self.changed(rq);
         } else {
             self.children.push(Box::new(TopBar::new(top, Event::Back, "Notes".to_string(), context)));
-            let third = rect.width() as i32 / 3;
-            self.button(rect![rect.min.x + gap, rect.min.y + bar + gap,
-                              rect.min.x + third - gap, rect.min.y + 2 * bar - gap],
+            let middle = rect.min.x + rect.width() as i32 / 2;
+            let inset = bar * 4 / 11;
+            self.button(rect![rect.min.x + inset, top.max.y, middle - gap, top.max.y + bar],
                         Event::Select(EntryId::Refresh), "Refresh", false);
-            self.button(rect![rect.max.x - third + gap, rect.min.y + bar + gap,
-                              rect.max.x - gap, rect.min.y + 2 * bar - gap],
+            self.button(rect![middle + gap, top.max.y, rect.max.x - inset, top.max.y + bar],
                         Event::Select(EntryId::NoteNew), "New Note", false);
-            self.children.push(Box::new(Label::new(
-                rect![rect.min.x, rect.min.y + 2 * bar, rect.max.x, rect.min.y + 3 * bar],
-                self.folder.display().to_string(), Align::Center)));
             let start = self.page * self.per_page();
             for (row, note) in self.notes.iter().skip(start).take(self.per_page()).enumerate() {
                 let y = rect.min.y + 3 * bar + row as i32 * bar;
                 let title = display_title(&note.path, || note.title.clone());
                 self.children.push(Box::new(Button::new(
-                    rect![rect.min.x + gap, y + gap, rect.max.x - gap, y + bar - gap],
+                    rect![rect.min.x, y, rect.max.x, y + bar],
                     Event::Select(EntryId::NoteOpen(start + row)), title)
+                    .list_row(Some("angle-right-small"))
                     .with_hold_event(move |point| Event::Select(EntryId::NoteFile(start + row, point)))));
             }
             if self.notes.is_empty() {

@@ -7,7 +7,8 @@ use std::os::unix::io::AsRawFd;
 use std::ops::Drop;
 use anyhow::{Error, Context};
 use crate::color::Color;
-use crate::geom::Rectangle;
+use crate::geom::{Point, Rectangle};
+use super::Pixmap;
 use crate::device::{CURRENT_DEVICE, Model};
 use super::{UpdateMode, Framebuffer};
 use super::linuxfb_sys::*;
@@ -108,9 +109,87 @@ impl KoboFramebuffer1 {
     fn as_bytes(&self) -> &[u8] {
         unsafe { slice::from_raw_parts(self.frame as *const u8, self.frame_size) }
     }
+    // Write only visible pixels. The driver may pad rows and pan the viewport.
+    fn gray_rows(&mut self, rect: &Rectangle, mut draw: impl FnMut(usize, &mut [u8])) -> bool {
+        if (self.dithered && CURRENT_DEVICE.mark() < 7) || !matches!(self.bytes_per_pixel, 1 | 2 | 4)
+            || !self.rect().contains(rect) || rect.min.x >= rect.max.x || rect.min.y >= rect.max.y {
+            return false;
+        }
+        let bpp = self.bytes_per_pixel as usize;
+        let stride = self.fix_info.line_length as usize;
+        let left = (self.var_info.xoffset as usize + rect.min.x as usize) * bpp;
+        let right = left + rect.width() as usize * bpp;
+        let top = self.var_info.yoffset as usize + rect.min.y as usize;
+        let end = top + rect.height() as usize;
+        let len = self.fix_info.smem_len as usize;
+        if right > stride || end > len / stride { return false; }
+        // The framebuffer is mapped for smem_len bytes for the lifetime of self.
+        let frame = unsafe { slice::from_raw_parts_mut(self.frame.cast::<u8>(), len) };
+        for (i, y) in (top..end).enumerate() {
+            draw(i, &mut frame[y * stride + left..y * stride + right]);
+        }
+        true
+    }
+}
+
+fn write_gray(row: &mut [u8], bpp: usize, pixels: &[u8]) {
+    match bpp {
+        1 => row.copy_from_slice(pixels),
+        2 => for (out, &v) in row.chunks_exact_mut(2).zip(pixels) {
+            out[0] = v >> 3 | (v & 0x1c) << 3;
+            out[1] = v & 0xf8 | v >> 5;
+        },
+        _ => for (out, &v) in row.chunks_exact_mut(4).zip(pixels) {
+            out[..3].fill(v);
+        },
+    }
+}
+
+#[test]
+fn gray_rows_match_device_pixel_formats() {
+    let pixels: Vec<u8> = (0..=255).collect();
+    for bpp in [1, 2, 4] {
+        let mut row = vec![42; 256 * bpp];
+        write_gray(&mut row, bpp, &pixels);
+        for (v, actual) in row.chunks_exact(bpp).enumerate() {
+            let gray = v as u8;
+            match bpp {
+                1 => assert_eq!(actual, &[gray]),
+                2 => assert_eq!(actual, &(((v >> 3) << 11 | (v >> 2) << 5 | v >> 3) as u16).to_le_bytes()),
+                _ => assert_eq!(actual, &[gray, gray, gray, 42]),
+            }
+        }
+    }
 }
 
 impl Framebuffer for KoboFramebuffer1 {
+    fn draw_rectangle(&mut self, rect: &Rectangle, color: Color) {
+        if let Color::Gray(v) = color {
+            let bpp = self.bytes_per_pixel as usize;
+            if self.gray_rows(rect, |_, row| match bpp {
+                1 => row.fill(v),
+                2 => {
+                    let mut pixel = [0; 2];
+                    write_gray(&mut pixel, 2, &[v]);
+                    for out in row.chunks_exact_mut(2) { out.copy_from_slice(&pixel); }
+                },
+                _ => for out in row.chunks_exact_mut(4) { out[..3].fill(v); },
+            }) { return; }
+        }
+        self.draw_rectangle_pixels(rect, color);
+    }
+
+    fn draw_framed_pixmap(&mut self, pixmap: &Pixmap, rect: &Rectangle, pt: Point) {
+        if pixmap.samples == 1 && !pixmap.data.is_empty() && pixmap.rect().contains(rect) {
+            let dest = rect![pt, pt + pt!(rect.width() as i32, rect.height() as i32)];
+            let bpp = self.bytes_per_pixel as usize;
+            if self.gray_rows(&dest, |i, row| {
+                let start = (rect.min.y as usize + i) * pixmap.width as usize + rect.min.x as usize;
+                write_gray(row, bpp, &pixmap.data[start..start + rect.width() as usize]);
+            }) { return; }
+        }
+        self.draw_framed_pixmap_pixels(pixmap, rect, pt);
+    }
     fn set_pixel(&mut self, x: u32, y: u32, color: Color) {
         let c = (self.transform)(x, y, color);
         (self.set_pixel_rgb)(self, x, y, c.rgb());

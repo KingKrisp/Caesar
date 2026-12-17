@@ -85,10 +85,11 @@ impl Gallery {
         let rect = self.rect;
         let bar = self.bar_height();
         let gap = (bar / 12).max(1);
-        let top = rect![rect.min.x, rect.min.y, rect.max.x, rect.min.y + bar];
+        let top = rect![rect.min.x, rect.min.y, rect.max.x, rect.min.y + 2 * bar];
         self.children.push(Box::new(TopBar::new(top, Event::Back, "Gallery".to_string(), context)));
         let footer = rect![rect.min.x, rect.max.y - bar, rect.max.x, rect.max.y];
-        let third = rect.width() as i32 / 3;
+        let inset = bar * 4 / 11;
+        let third = (rect.width() as i32 - 2 * inset) / 3;
 
         let (position, count) = if let Some(index) = self.selected {
             let path = &self.files[index];
@@ -114,25 +115,23 @@ impl Gallery {
                 ("Sketches", EntryId::GalleryFolder(true), self.sketches),
                 ("Refresh", EntryId::Refresh, false),
             ].into_iter().enumerate() {
-                let button_rect = rect![rect.min.x + i as i32 * third + gap, tabs.min.y + gap,
-                                        rect.min.x + (i as i32 + 1) * third - gap, tabs.max.y - gap];
+                let button_rect = rect![rect.min.x + inset + i as i32 * third, tabs.min.y,
+                                        rect.min.x + inset + (i as i32 + 1) * third, tabs.max.y];
                 self.children.push(Box::new(Button::new(button_rect, Event::Select(event), text.to_string())
-                    .disabled(disabled)));
+                    .toolbar().disabled(disabled)));
             }
-            let folder_rect = rect![rect.min.x, tabs.max.y, rect.max.x, tabs.max.y + bar];
-            self.children.push(Box::new(Label::new(folder_rect,
-                self.folder(context).display().to_string(), Align::Center)));
             let start = self.page * self.per_page();
             for (row, path) in self.files.iter().skip(start).take(self.per_page()).enumerate() {
-                let row_rect = rect![rect.min.x + gap, folder_rect.max.y + row as i32 * bar + gap,
-                                     rect.max.x - gap, folder_rect.max.y + (row as i32 + 1) * bar - gap];
+                let row_rect = rect![rect.min.x, tabs.max.y + row as i32 * bar,
+                                     rect.max.x, tabs.max.y + (row as i32 + 1) * bar];
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 self.children.push(Box::new(Button::new(row_rect,
                     Event::Select(EntryId::GalleryOpen(start + row)), name)
+                    .list_row(Some("angle-right-small"))
                     .with_hold_event(move |point| Event::Select(EntryId::GalleryFile(start + row, point)))));
             }
             if self.files.is_empty() {
-                let empty_rect = rect![rect.min.x, folder_rect.max.y, rect.max.x, footer.min.y];
+                let empty_rect = rect![rect.min.x, tabs.max.y, rect.max.x, footer.min.y];
                 let message = self.error.clone().unwrap_or_else(|| {
                     if self.sketches { "No saved sketches yet." } else { "No screenshots yet." }.to_string()
                 });

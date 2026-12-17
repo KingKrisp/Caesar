@@ -1,13 +1,15 @@
-use chrono::{Local, Timelike};
-use serde::{Serialize, Deserialize};
 use crate::frontlight::LightLevels;
 use crate::geom::circular_distances;
+use chrono::{Local, Timelike};
+use serde::{Deserialize, Serialize};
 
 const MINUTES_PER_DAY: u16 = 24 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LightPreset {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
     pub timestamp: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lightsensor_level: Option<u16>,
@@ -18,6 +20,7 @@ impl Default for LightPreset {
     fn default() -> Self {
         let now = Local::now();
         LightPreset {
+            label: String::new(),
             timestamp: (60 * now.hour() + now.minute()) as u16,
             frontlight_levels: LightLevels::default(),
             lightsensor_level: None,
@@ -27,9 +30,10 @@ impl Default for LightPreset {
 
 impl LightPreset {
     pub fn name(&self) -> String {
-        let hours = self.timestamp / 60;
-        let minutes = self.timestamp - hours * 60;
-        format!("{:02}:{:02}", hours, minutes)
+        if !self.label.is_empty() {
+            return self.label.clone();
+        }
+        format!("{:.0}%", self.frontlight_levels.intensity)
     }
 }
 
@@ -39,7 +43,7 @@ pub fn guess_frontlight(lightsensor_level: Option<u16>, light_presets: &[LightPr
     }
     let cur = LightPreset {
         lightsensor_level,
-        .. Default::default()
+        ..Default::default()
     };
 
     let mut dmin = [u16::MAX; 2];
@@ -81,7 +85,7 @@ pub fn guess_frontlight(lightsensor_level: Option<u16>, light_presets: &[LightPr
     if dmin[0] == 0 || dmin[1] == u16::MAX {
         return Some(light_presets[index[0]].frontlight_levels);
     }
-    
+
     if dmin[1] == 0 || dmin[0] == u16::MAX {
         return Some(light_presets[index[1]].frontlight_levels);
     }
@@ -91,4 +95,12 @@ pub fn guess_frontlight(lightsensor_level: Option<u16>, light_presets: &[LightPr
     let t = dmin[0] as f32 / (dmin[0] + dmin[1]) as f32;
 
     Some(fl0.interpolate(fl1, t))
+}
+
+#[test]
+fn old_presets_keep_their_levels_and_get_readable_labels() {
+    let preset: LightPreset =
+        toml::from_str("timestamp = 0\n[frontlightLevels]\nintensity = 3.65\nwarmth = 40.0").unwrap();
+    assert_eq!(preset.name(), "4%");
+    assert_eq!(preset.frontlight_levels.warmth, 40.);
 }

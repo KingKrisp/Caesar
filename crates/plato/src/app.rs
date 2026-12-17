@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 use plato_core::anyhow::{Error, Context as ResultExt, format_err};
 use plato_core::chrono::Local;
 use plato_core::framebuffer::{Framebuffer, KoboFramebuffer1, KoboFramebuffer2, UpdateMode};
-use plato_core::view::{View, Event, EntryId, EntryKind, ViewId, AppCmd, RenderData, RenderQueue, UpdateData};
+use plato_core::view::{View, Event, EntryId, ViewId, AppCmd, RenderData, RenderQueue, UpdateData};
 use plato_core::view::{handle_event, process_render_queue, wait_for_all};
 use plato_core::view::common::{locate, locate_by_id, transfer_notifications, overlapping_rectangle};
 use plato_core::view::common::{toggle_input_history_menu, toggle_keyboard_layout_menu};
 use plato_core::view::frontlight::FrontlightWindow;
-use plato_core::view::menu::{Menu, MenuKind};
+use plato_core::view::menu::Menu;
 use plato_core::view::dictionary::Dictionary as DictionaryApp;
 use plato_core::view::calculator::Calculator;
 use plato_core::view::sketch::Sketch;
@@ -25,10 +25,9 @@ use plato_core::settings::controls::{Binding, multitap_action};
 use plato_core::view::common::system_action;
 use plato_core::view::touch_events::TouchEvents;
 use plato_core::view::rotation_values::RotationValues;
-use plato_core::document::sys_info_as_html;
 use plato_core::input::{DeviceEvent, PowerSource, ButtonCode, ButtonStatus, VAL_RELEASE, VAL_PRESS};
 use plato_core::input::{raw_events, device_events, usb_events, display_rotate_event, button_scheme_event};
-use plato_core::gesture::{GestureEvent, gesture_events};
+use plato_core::gesture::{GestureEvent, parse_gesture_events};
 use plato_core::helpers::{load_toml, save_toml};
 use plato_core::settings::{ButtonScheme, Settings, SETTINGS_PATH, RotationLock, IntermKind};
 use plato_core::frontlight::{Frontlight, StandardFrontlight, NaturalFrontlight, PremixedFrontlight};
@@ -65,8 +64,6 @@ const POWER_INPUTS: [&str; 3] = ["/dev/input/by-path/platform-bd71828-pwrkey.6.a
 const KOBO_UPDATE_BUNDLE: &str = "/mnt/onboard/.kobo/KoboRoot.tgz";
 
 const CLOCK_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
-const BATTERY_REFRESH_INTERVAL: Duration = Duration::from_secs(299);
-const AUTO_SUSPEND_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const SUSPEND_WAIT_DELAY: Duration = Duration::from_secs(15);
 const PREPARE_SUSPEND_WAIT_DELAY: Duration = Duration::from_secs(3);
 
@@ -77,7 +74,6 @@ struct Task {
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum TaskId {
-    CheckBattery,
     PrepareSuspend,
     Suspend,
 }
@@ -250,17 +246,11 @@ pub fn run() -> Result<(), Error> {
     }
 
     let (raw_sender, raw_receiver) = raw_events(paths);
-    let touch_screen = gesture_events(device_events(raw_receiver, context.display, context.settings.button_scheme));
+    let ry = device_events(raw_receiver, context.display, context.settings.button_scheme);
     let usb_port = usb_events();
-
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
-
-    thread::spawn(move || {
-        while let Ok(evt) = touch_screen.recv() {
-            tx2.send(evt).ok();
-        }
-    });
+    thread::spawn(move || parse_gesture_events(&ry, &tx2));
 
     let tx3 = tx.clone();
     thread::spawn(move || {
@@ -269,31 +259,22 @@ pub fn run() -> Result<(), Error> {
         }
     });
 
-    let tx4 = tx.clone();
+    // One wakeup for the clock, idle timer and visible battery indicator.
+    let tick = tx.clone();
     thread::spawn(move || {
+        let mut minutes = 0;
         loop {
             thread::sleep(CLOCK_REFRESH_INTERVAL);
-            tx4.send(Event::ClockTick).ok();
-        }
-    });
-
-    let tx5 = tx.clone();
-    thread::spawn(move || {
-        loop {
-            thread::sleep(BATTERY_REFRESH_INTERVAL);
-            tx5.send(Event::BatteryTick).ok();
-        }
-    });
-
-    {
-        let tx6 = tx.clone();
-        thread::spawn(move || {
-            loop {
-                thread::sleep(AUTO_SUSPEND_REFRESH_INTERVAL);
-                tx6.send(Event::MightSuspend).ok();
+            if tick.send(Event::MightSuspend).is_err() { break; }
+            tick.send(Event::ClockTick).ok();
+            minutes += 1;
+            if minutes == 5 {
+                tick.send(Event::CheckBattery).ok();
+                tick.send(Event::BatteryTick).ok();
+                minutes = 0;
             }
-        });
-    }
+        }
+    });
 
     context.fb.set_inverted(context.settings.inverted);
 
@@ -324,8 +305,6 @@ pub fn run() -> Result<(), Error> {
 
     let mut bus = VecDeque::with_capacity(4);
 
-    schedule_task(TaskId::CheckBattery, Event::CheckBattery,
-                  BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
     tx.send(Event::WakeUp).ok();
     match context.settings.rotation_lock {
         Some(RotationLock::Landscape) => { tx.send(Event::Select(EntryId::Rotate(CURRENT_DEVICE.from_canonical(1)))).ok(); },
@@ -337,6 +316,9 @@ pub fn run() -> Result<(), Error> {
     while let Ok(evt) = rx.recv() {
         match evt {
             Event::Device(de) => {
+                if matches!(de, DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) {
+                    inactive_since = Instant::now();
+                }
                 match de {
                     DeviceEvent::Button { code: ButtonCode::Power, status: ButtonStatus::Released, .. } => {
                         if context.shared || context.covered {
@@ -407,8 +389,6 @@ pub fn run() -> Result<(), Error> {
 
                         context.plugged = true;
 
-                        tasks.retain(|task| task.id != TaskId::CheckBattery);
-
                         if context.covered {
                             continue;
                         }
@@ -448,6 +428,7 @@ pub fn run() -> Result<(), Error> {
                             continue;
                         }
 
+                        context.plugged = false;
                         if context.shared {
                             context.shared = false;
                             Command::new("scripts/usb-disable.sh").status().ok();
@@ -480,9 +461,6 @@ pub fn run() -> Result<(), Error> {
                             }
                             view.handle_event(&Event::Reseed, &tx, &mut bus, &mut rq, &mut context);
                         } else {
-                            context.plugged = false;
-                            schedule_task(TaskId::CheckBattery, Event::CheckBattery,
-                                          BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
                             if tasks.iter().any(|task| task.id == TaskId::Suspend) {
                                 if !context.covered {
                                     resume(TaskId::Suspend, &mut tasks, view.as_mut(), &tx, &mut rq, &mut context);
@@ -513,7 +491,7 @@ pub fn run() -> Result<(), Error> {
 
                         tx.send(Event::Select(EntryId::Rotate(n))).ok();
                     },
-                    DeviceEvent::UserActivity if context.settings.auto_suspend > 0.0 => {
+                    DeviceEvent::UserActivity => {
                         inactive_since = Instant::now();
                     },
                     _ => {
@@ -522,9 +500,7 @@ pub fn run() -> Result<(), Error> {
                 }
             },
             Event::CheckBattery => {
-                schedule_task(TaskId::CheckBattery, Event::CheckBattery,
-                              BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
-                if tasks.iter().any(|task| task.id == TaskId::PrepareSuspend ||
+                if context.shared || context.plugged || tasks.iter().any(|task| task.id == TaskId::PrepareSuspend ||
                                            task.id == TaskId::Suspend) {
                     continue;
                 }
@@ -665,7 +641,7 @@ pub fn run() -> Result<(), Error> {
             },
             Event::ToggleFrontlight => {
                 context.set_frontlight(!context.settings.frontlight);
-                view.handle_event(&Event::ToggleFrontlight, &tx, &mut bus, &mut rq, &mut context);
+                handle_event(view.as_mut(), &Event::ToggleFrontlight, &tx, &mut bus, &mut rq, &mut context);
             },
             Event::Open(info) => {
                 let rotation = context.display.rotation;
@@ -708,18 +684,9 @@ pub fn run() -> Result<(), Error> {
                     handle_event(view.as_mut(), &Event::Invalid(path), &tx, &mut bus, &mut rq, &mut context);
                 }
             },
-            Event::Select(EntryId::About) => {
-                let dialog = Dialog::new(ViewId::AboutDialog,
-                                         None,
-                                         format!("Caesar {}", env!("CARGO_PKG_VERSION")),
-                                         &mut context);
-                rq.add(RenderData::new(dialog.id(), *dialog.rect(), UpdateMode::Gui));
-                view.children_mut().push(Box::new(dialog) as Box<dyn View>);
-            },
             Event::Select(EntryId::SystemInfo) => {
                 view.children_mut().retain(|child| !child.is::<Menu>());
-                let html = sys_info_as_html();
-                let r = Reader::from_html(context.fb.rect(), &html, None, &tx, &mut context);
+                let r = Preferences::system_info(context.fb.rect(), &mut rq, &mut context);
                 let mut next_view = Box::new(r) as Box<dyn View>;
                 transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
                 history.push(HistoryItem {
@@ -805,24 +772,11 @@ pub fn run() -> Result<(), Error> {
                     break;
                 }
             },
-            Event::TogglePresetMenu(rect, index) => {
-                if let Some(index) = locate_by_id(view.as_ref(), ViewId::PresetMenu) {
-                    let rect = *view.child(index).rect();
+            Event::Select(EntryId::QuickSettings) | Event::Show(ViewId::Frontlight) => {
+                if let Some(index) = locate::<FrontlightWindow>(view.as_ref()) {
+                    let old = *view.child(index).rect();
                     view.children_mut().remove(index);
-                    rq.add(RenderData::expose(rect, UpdateMode::Gui));
-                } else {
-                    let preset_menu = Menu::new(rect, ViewId::PresetMenu, MenuKind::Contextual,
-                                                vec![EntryKind::Command("Remove".to_string(),
-                                                                        EntryId::RemovePreset(index))],
-                                                &mut context);
-                    rq.add(RenderData::new(preset_menu.id(), *preset_menu.rect(), UpdateMode::Gui));
-                    view.children_mut().push(Box::new(preset_menu) as Box<dyn View>);
-                }
-            },
-            Event::Show(ViewId::Frontlight) => {
-                if !context.settings.frontlight {
-                    context.set_frontlight(true);
-                    view.handle_event(&Event::ToggleFrontlight, &tx, &mut bus, &mut rq, &mut context);
+                    rq.add(RenderData::expose(old, UpdateMode::Gui));
                 }
                 let flw = FrontlightWindow::new(&mut context);
                 rq.add(RenderData::new(flw.id(), *flw.rect(), UpdateMode::Gui));
@@ -838,6 +792,11 @@ pub fn run() -> Result<(), Error> {
                 if let Some(index) = locate::<FrontlightWindow>(view.as_ref()) {
                     let rect = *view.child(index).rect();
                     view.children_mut().remove(index);
+                    if view.is::<Preferences>() {
+                        view.handle_event(&Event::Reseed, &tx, &mut bus, &mut rq, &mut context);
+                    } else {
+                        handle_event(view.as_mut(), &Event::ToggleFrontlight, &tx, &mut bus, &mut rq, &mut context);
+                    }
                     rq.add(RenderData::expose(rect, UpdateMode::Gui));
                 }
             },
@@ -851,6 +810,9 @@ pub fn run() -> Result<(), Error> {
             Event::Select(EntryId::ToggleInverted) => {
                 context.fb.toggle_inverted();
                 context.settings.inverted = context.fb.inverted();
+                if let Some(index) = locate::<FrontlightWindow>(view.as_ref()) {
+                    view.child_mut(index).downcast_mut::<FrontlightWindow>().unwrap().refresh(&mut rq, &mut context);
+                }
                 rq.add(RenderData::new(view.id(), context.fb.rect(), UpdateMode::Full));
             },
             Event::Select(EntryId::ToggleDithered) => {
@@ -920,6 +882,8 @@ pub fn run() -> Result<(), Error> {
                 exit_status = ExitStatus::PowerOff;
                 break;
             },
+            Event::ClockTick | Event::BatteryTick if context.shared ||
+                tasks.iter().any(|t| matches!(t.id, TaskId::PrepareSuspend | TaskId::Suspend)) => continue,
             Event::MightSuspend if context.settings.auto_suspend > 0.0 => {
                 if context.shared || tasks.iter().any(|task| task.id == TaskId::PrepareSuspend ||
                                                              task.id == TaskId::Suspend) {

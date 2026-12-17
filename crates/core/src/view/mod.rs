@@ -158,7 +158,7 @@ pub fn handle_event(view: &mut dyn View, evt: &Event, hub: &Hub, parent_bus: &mu
             return captured;
         }
 
-        let mut child_bus: Bus = VecDeque::with_capacity(1);
+        let mut child_bus = Bus::new();
 
         for i in (0..view.len()).rev() {
             if handle_event(view.child_mut(i), evt, hub, &mut child_bus, rq, context) {
@@ -167,7 +167,7 @@ pub fn handle_event(view: &mut dyn View, evt: &Event, hub: &Hub, parent_bus: &mu
             }
         }
 
-        let mut temp_bus: Bus = VecDeque::with_capacity(1);
+        let mut temp_bus = Bus::new();
 
         child_bus.retain(|child_evt| !view.handle_event(child_evt, hub, &mut temp_bus, rq, context));
 
@@ -188,7 +188,7 @@ pub fn render(view: &dyn View, wait: bool, ids: &FxHashMap<Id, Vec<Rectangle>>, 
     let mut render_rects = Vec::new();
 
     if view.len() == 0 || view.is_background() {
-        for rect in ids.get(&view.id()).cloned().into_iter().flatten()
+        for rect in ids.get(&view.id()).into_iter().flatten().copied()
                        .chain(rects.iter().filter_map(|r| r.intersection(view.rect())))
                        .chain(bgs.iter().filter_map(|r| r.intersection(view.rect()))) {
             let render_rect = view.render_rect(&rect);
@@ -215,7 +215,7 @@ pub fn render(view: &dyn View, wait: bool, ids: &FxHashMap<Id, Vec<Rectangle>>, 
             }
         }
     } else {
-        bgs.extend(ids.get(&view.id()).cloned().into_iter().flatten());
+        bgs.extend(ids.get(&view.id()).into_iter().flatten().copied());
     }
 
     // Merge the contiguous zones to avoid having to schedule lots of small frambuffer updates.
@@ -295,13 +295,14 @@ pub fn wait_for_all(updating: &mut Vec<UpdateData>, context: &mut Context) {
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    SimulatorInput(String),
     Device(DeviceEvent),
     Gesture(GestureEvent),
     Keyboard(KeyboardEvent),
     Key(KeyKind),
     Open(Box<Info>),
     OpenHtml(String, Option<String>),
-    LoadPixmap(usize),
+    LoadPixmap { reader: Id, turn: usize, location: usize },
     Update(UpdateMode),
     RefreshBookPreview(PathBuf, Option<PathBuf>),
     Invalid(PathBuf),
@@ -330,6 +331,7 @@ pub enum Event {
     TogglePresetMenu(Rectangle, usize),
     SubMenu(Rectangle, Vec<EntryKind>),
     ProcessLine(LineOrigin, String),
+    CalculatorKey(&'static str),
     History(CycleDir, bool),
     Toggle(ViewId),
     Show(ViewId),
@@ -413,7 +415,7 @@ pub enum ViewId {
     BookMenu,
     LibraryMenu,
     PageMenu,
-    PresetMenu,
+    PresetName,
     MarginCropperMenu,
     SearchMenu,
     SketchMenu,
@@ -439,7 +441,6 @@ pub enum ViewId {
     AddressBar,
     AddressBarInput,
     Keyboard,
-    AboutDialog,
     ShareDialog,
     MarginCropper,
     TopBottomBars,
@@ -516,7 +517,6 @@ pub enum EntryKind {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum EntryId {
-    About,
     SystemInfo,
     LoadLibrary(usize),
     Load(PathBuf),
@@ -537,6 +537,7 @@ pub enum EntryId {
     SetStatus(PathBuf, SimpleStatus),
     SearchAuthor(String),
     RemovePreset(usize),
+    SavePreset,
     FirstColumn(FirstColumn),
     SecondColumn(SecondColumn),
     ThumbnailPreviews,
@@ -573,6 +574,7 @@ pub enum EntryId {
     SetKeyboardLayout(String),
     ToggleShowHidden,
     ToggleFuzzy,
+    QuickSettings,
     ToggleInverted,
     ToggleDithered,
     Rotate(i8),

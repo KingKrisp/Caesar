@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::time::Instant;
 use std::path::Path;
 use std::io::{Read, Seek, SeekFrom};
 use anyhow::{Error, format_err};
@@ -23,11 +24,12 @@ pub struct PowerCover {
     connected: File,
 }
 
-// TODO: health, technology, time_to_full_now, time_to_empty_now
 pub struct KoboBattery {
     capacity: File,
     status: File,
     power_cover: Option<PowerCover>,
+    gauge: std::path::PathBuf,
+    baseline: Option<(Instant, f32)>,
 }
 
 impl KoboBattery {
@@ -46,7 +48,8 @@ impl KoboBattery {
         } else {
             None
         };
-        Ok(KoboBattery { capacity, status, power_cover })
+        Ok(KoboBattery { capacity, status, power_cover,
+                         gauge: base.join("time_to_empty_now"), baseline: None })
     }
 }
 
@@ -63,13 +66,32 @@ impl KoboBattery {
     }
 }
 
+fn observed_minutes(start: f32, level: f32, seconds: f32) -> Option<u32> {
+    let drop = start - level;
+    if drop < 2.0 || seconds < 300.0 { return None; }
+    Some((seconds / 60.0 * level / drop).round() as u32)
+}
+
 impl Battery for KoboBattery {
+    fn remaining_minutes(&self, level: f32) -> u32 {
+        std::fs::read_to_string(&self.gauge).ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&seconds| seconds > 0 && seconds < 30 * 86400)
+            .map(|seconds| seconds.div_ceil(60))
+            .or_else(|| self.baseline.and_then(|(when, start)|
+                observed_minutes(start, level, when.elapsed().as_secs_f32())))
+            .unwrap_or_else(|| super::nominal_minutes(level))
+    }
+
     fn capacity(&mut self) -> Result<Vec<f32>, Error> {
         let mut buf = String::new();
         self.capacity.seek(SeekFrom::Start(0))?;
         self.capacity.read_to_string(&mut buf)?;
         let capacity = buf.trim_end().parse::<f32>()
                                      .unwrap_or(0.0);
+        if self.baseline.map_or(true, |(_, start)| capacity > start) {
+            self.baseline = Some((Instant::now(), capacity));
+        }
         if matches!(self.is_power_cover_connected(), Ok(true)) {
             let mut buf = String::new();
             self.power_cover.iter_mut().for_each(|power_cover| {
@@ -95,6 +117,9 @@ impl Battery for KoboBattery {
             _ => Status::Unknown,
 
         };
+        if status.is_wired() {
+            self.baseline = None;
+        }
         if matches!(self.is_power_cover_connected(), Ok(true)) {
             let mut buf = String::new();
             self.power_cover.iter_mut().for_each(|power_cover| {
@@ -112,4 +137,12 @@ impl Battery for KoboBattery {
             Ok(vec![status])
         }
     }
+}
+
+#[test]
+fn estimate_needs_a_measurable_drop() {
+    assert_eq!(observed_minutes(80., 79., 900.), None);
+    assert_eq!(observed_minutes(80., 75., 120.), None);
+    assert_eq!(observed_minutes(80., 75., 3600.), Some(900));
+    assert_eq!(super::nominal_minutes(50.), 600);
 }

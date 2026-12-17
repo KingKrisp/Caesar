@@ -33,7 +33,11 @@ impl Clock {
     }
 
     pub fn update(&mut self, rq: &mut RenderQueue) {
-        self.time = Local::now();
+        let now = Local::now();
+        if now.format(&self.format).to_string() == self.time.format(&self.format).to_string() {
+            return;
+        }
+        self.time = now;
         rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
     }
 }

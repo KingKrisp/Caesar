@@ -18,61 +18,57 @@ pub struct TopBar {
 }
 
 impl TopBar {
-    pub fn new(rect: Rectangle, root_event: Event, title: String, context: &mut Context) -> TopBar {
-        let id = ID_FEEDER.next();
-        let mut children = Vec::new();
+    pub fn new(rect: Rectangle, root_event: Event, title: String, context: &mut Context) -> Self {
+        let (bar, heading) = Self::split(rect);
+        let mut top = Self::controls(bar, root_event, context);
+        let label = Label::new(heading, title, Align::Left(0)).heading()
+            .event(Some(Event::ToggleNear(ViewId::TitleMenu, heading)));
+        top.children.push(Box::new(label));
+        top.rect = rect;
+        top
+    }
 
+    fn split(rect: Rectangle) -> (Rectangle, Rectangle) {
+        let y = rect.min.y + rect.height() as i32 / 2;
+        (rect![rect.min.x, rect.min.y, rect.max.x, y], rect![rect.min.x, y, rect.max.x, rect.max.y])
+    }
+
+    // Keep the clock centered between equally sized light and battery controls.
+    fn slots(rect: Rectangle) -> [Rectangle; 5] {
         let side = rect.height() as i32;
-        let icon_name = match root_event {
-            Event::Back => "back",
-            _ => "search",
-        };
+        let inner = (rect.width() as i32 - 2 * side) / 3;
+        let left = rect.min.x + side;
+        let right = rect.max.x - side;
+        let slot = |a, b| rect![a, rect.min.y, b, rect.max.y];
+        [slot(rect.min.x, left), slot(left, left + inner),
+         slot(left + inner, right - inner), slot(right - inner, right), slot(right, rect.max.x)]
+    }
 
-        let root_icon = Icon::new(icon_name,
-                                  rect![rect.min, rect.min+side],
-                                  root_event);
-        children.push(Box::new(root_icon) as Box<dyn View>);
+    pub fn library(rect: Rectangle, context: &mut Context) -> Self {
+        Self::controls(rect, Event::Toggle(ViewId::SearchBar), context)
+    }
 
-        let mut clock_rect = rect![rect.max - pt!(4*side, side),
-                                   rect.max - pt!(3*side, 0)];
-        let clock_label = Clock::new(&mut clock_rect, context);
-        let title_rect = rect![rect.min.x + side, rect.min.y,
-                               clock_rect.min.x, rect.max.y];
-        let title_label = Label::new(title_rect, title, Align::Center)
-                                .event(Some(Event::ToggleNear(ViewId::TitleMenu, title_rect)));
-        children.push(Box::new(title_label) as Box<dyn View>);
-        children.push(Box::new(clock_label) as Box<dyn View>);
-
-        let capacity = context.battery.capacity().map_or(0.0, |v| v[0]);
-        let status = context.battery.status().map_or(crate::battery::Status::Discharging, |v| v[0]);
-        let battery_widget = Battery::new(rect![rect.max - pt!(3*side, side),
-                                                rect.max - pt!(2*side, 0)],
-                                          capacity,
-                                          status);
-        children.push(Box::new(battery_widget) as Box<dyn View>);
-
+    pub(super) fn controls(rect: Rectangle, root_event: Event, context: &mut Context) -> Self {
+        let root = if matches!(root_event, Event::Back) { "back" } else { "search" };
+        let [search, light, center, battery, menu] = Self::slots(rect);
+        let mut clock = Clock::new(&mut center.clone(), context);
+        *clock.rect_mut() = center;
         let name = if context.settings.frontlight { "frontlight" } else { "frontlight-disabled" };
-        let frontlight_icon = Icon::new(name,
-                                        rect![rect.max - pt!(2*side, side),
-                                              rect.max - pt!(side, 0)],
-                                        Event::Show(ViewId::Frontlight));
-        children.push(Box::new(frontlight_icon) as Box<dyn View>);
-
-        let menu_rect = rect![rect.max-side, rect.max];
-        let menu_icon = Icon::new("menu",
-                                  menu_rect,
-                                  Event::ToggleNear(ViewId::MainMenu, menu_rect));
-        children.push(Box::new(menu_icon) as Box<dyn View>);
-
-        TopBar {
-            id,
-            rect,
-            children,
+        let capacity = context.battery.capacity().map_or(0.0, |v| v[0]);
+        Self {
+            id: ID_FEEDER.next(), rect,
+            children: vec![
+                Box::new(Icon::new(root, search, root_event)),
+                Box::new(Icon::new(name, light, Event::Show(ViewId::Frontlight))),
+                Box::new(clock),
+                Box::new(Battery::new(battery, capacity)),
+                Box::new(Icon::new("menu", menu, Event::ToggleNear(ViewId::MainMenu, menu))),
+            ],
         }
     }
 
     pub fn with_title_hold_event(mut self, event: impl Fn(Point) -> Event + 'static) -> Self {
-        self.children[1].downcast_mut::<Label>().unwrap().set_hold_event(event);
+        self.children[5].downcast_mut::<Label>().unwrap().set_hold_event(event);
         self
     }
 
@@ -85,13 +81,14 @@ impl TopBar {
     }
 
     pub fn update_title_label(&mut self, title: &str, rq: &mut RenderQueue) {
-        let title_label = self.children[1].as_mut().downcast_mut::<Label>().unwrap();
+        let title_label = self.children[5].as_mut().downcast_mut::<Label>().unwrap();
         title_label.update(title, rq);
     }
 
     pub fn update_frontlight_icon(&mut self, rq: &mut RenderQueue, context: &mut Context) {
         let name = if context.settings.frontlight { "frontlight" } else { "frontlight-disabled" };
-        let icon = self.child_mut(4).downcast_mut::<Icon>().unwrap();
+        let icon = self.child_mut(1).downcast_mut::<Icon>().unwrap();
+        if icon.name == name { return; }
         icon.name = name.to_string();
         rq.add(RenderData::new(icon.id(), *icon.rect(), UpdateMode::Gui));
     }
@@ -109,9 +106,10 @@ impl TopBar {
     }
 
     pub fn reseed(&mut self, rq: &mut RenderQueue, context: &mut Context) {
-        let mut rect = *self.children[2].rect();
-        self.children[2] = Box::new(Clock::new(&mut rect, context));
-        self.children[1].rect_mut().max.x = rect.min.x;
+        let slot = *self.children[2].rect();
+        let mut clock = Clock::new(&mut slot.clone(), context);
+        *clock.rect_mut() = slot;
+        self.children[2] = Box::new(clock);
         self.update_frontlight_icon(rq, context);
         self.update_clock_label(rq);
         self.update_battery_widget(rq, context);
@@ -120,8 +118,12 @@ impl TopBar {
 }
 
 impl View for TopBar {
-    fn handle_event(&mut self, evt: &Event, _hub: &Hub, _bus: &mut Bus, _rq: &mut RenderQueue, _context: &mut Context) -> bool {
+    fn handle_event(&mut self, evt: &Event, _hub: &Hub, _bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
         match *evt {
+            Event::ToggleFrontlight => {
+                self.update_frontlight_icon(rq, context);
+                true
+            },
             Event::Gesture(GestureEvent::Tap(center)) |
             Event::Gesture(GestureEvent::HoldFingerShort(center, ..)) if self.rect.includes(center) => true,
             Event::Gesture(GestureEvent::Swipe { start, end, .. }) if self.rect.includes(start) && self.rect.includes(end) => true,
@@ -134,25 +136,14 @@ impl View for TopBar {
     }
 
     fn resize(&mut self, rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        let side = rect.height() as i32;
-        self.children[0].resize(rect![rect.min, rect.min+side], hub, rq, context);
-        let clock_width = self.children[2].rect().width() as i32;
-        let clock_rect = rect![rect.max - pt!(3*side + clock_width, side),
-                               rect.max - pt!(3*side, 0)];
-        self.children[1].resize(rect![rect.min.x + side,
-                                      rect.min.y,
-                                      clock_rect.min.x,
-                                      rect.max.y],
-                                hub, rq, context);
-        self.children[2].resize(clock_rect, hub, rq, context);
-        self.children[3].resize(rect![rect.max - pt!(3*side, side),
-                                      rect.max - pt!(2*side, 0)],
-                                hub, rq, context);
-        self.children[4].resize(rect![rect.max - pt!(2*side, side),
-                                      rect.max - pt!(side, 0)],
-                                hub, rq, context);
-        self.children[5].resize(rect![rect.max-side, rect.max],
-                                hub, rq, context);
+        let bar = if let Some(title) = self.children.get_mut(5) {
+            let (bar, heading) = Self::split(rect);
+            title.resize(heading, hub, rq, context);
+            bar
+        } else { rect };
+        for (child, slot) in self.children.iter_mut().zip(Self::slots(bar)) {
+            child.resize(slot, hub, rq, context);
+        }
         self.rect = rect;
     }
 
@@ -174,5 +165,26 @@ impl View for TopBar {
 
     fn id(&self) -> Id {
         self.id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titled_and_library_controls_share_positions_after_rotation() {
+        for width in [1072, 1448] {
+            let (bar, heading) = TopBar::split(rect![0, 0, width, 242]);
+            assert_eq!(bar.max.y, heading.min.y);
+            let slots = TopBar::slots(bar);
+            assert_eq!(slots, TopBar::slots(rect![0, 0, width, 121]));
+            assert_eq!(slots[2].min.x + slots[2].max.x, width);
+            assert_eq!(slots[0].min.x, 0);
+            assert_eq!(slots[4].max.x, width);
+            for pair in slots.windows(2) {
+                assert_eq!(pair[0].max.x, pair[1].min.x);
+            }
+        }
     }
 }

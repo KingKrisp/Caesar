@@ -45,13 +45,13 @@ pub const SPECIAL_STYLE: Style = Style {
 };
 
 pub const KBD_CHAR: Style = Style {
-    family: Family::Keyboard,
+    family: Family::SansSerif,
     variant: Variant::REGULAR,
     size: KEYBOARD_FONT_SIZES[1],
 };
 
 pub const KBD_LABEL: Style = Style {
-    family: Family::Keyboard,
+    family: Family::SansSerif,
     variant: Variant::REGULAR,
     size: FONT_SIZES[0],
 };
@@ -471,6 +471,10 @@ pub fn family_names<P: AsRef<Path>>(search_path: P) -> Result<BTreeSet<String>, 
 }
 
 impl FontFamily {
+    pub fn interface(name: &str, reading_fonts: &str) -> Result<Self, Error> {
+        Self::from_name(name, "fonts").or_else(|_| Self::from_name(name, reading_fonts))
+    }
+
     pub fn from_name<P: AsRef<Path>>(family_name: &str, search_path: P) -> Result<FontFamily, Error> {
         let opener = FontOpener::new()?;
         let glob = Glob::new("**/*.[ot]tf")?.compile_matcher();
@@ -526,7 +530,7 @@ impl FontFamily {
 }
 
 pub struct Fonts {
-    pub sans_serif: FontFamily,
+    pub system: FontFamily,
     pub serif: FontFamily,
     pub monospace: FontFamily,
     pub keyboard: Font,
@@ -537,7 +541,7 @@ impl Fonts {
     pub fn load() -> Result<Fonts, Error> {
         let opener = FontOpener::new()?;
         let mut fonts = Fonts {
-            sans_serif: FontFamily {
+            system: FontFamily {
                 regular: opener.open("fonts/NotoSans-Regular.ttf")?,
                 italic: opener.open("fonts/NotoSans-Italic.ttf")?,
                 bold: opener.open("fonts/NotoSans-Bold.ttf")?,
@@ -603,7 +607,7 @@ pub fn font_from_variant(family: &mut FontFamily, variant: Variant) -> &mut Font
 pub fn font_from_style<'a>(fonts: &'a mut Fonts, style: &Style, dpi: u16) -> &'a mut Font {
     let font = match style.family {
         Family::SansSerif => {
-            let family = &mut fonts.sans_serif;
+            let family = &mut fonts.system;
             font_from_variant(family, style.variant)
         },
         Family::Serif => {
@@ -1090,7 +1094,21 @@ pub struct FontLibrary(*mut FtLibrary);
 
 pub struct FontOpener(Rc<FontLibrary>);
 
+// Coverage only, so changing ink or background never invalidates a glyph.
+struct GlyphMask {
+    bearing: Point,
+    width: usize,
+    data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct GlyphCache {
+    masks: FxHashMap<(u32,u16,u32), GlyphMask>,
+    bytes: usize,
+}
+
 pub struct Font {
+    cache: GlyphCache,
     lib: Rc<FontLibrary>,
     face: *mut FtFace,
     font: *mut HbFont,
@@ -1128,7 +1146,7 @@ impl FontOpener {
             let ellipsis = RenderPlan::default();
             let x_heights = (0, 0);
             let space_codepoint = FT_Get_Char_Index(face, ' ' as libc::c_ulong);
-            Ok(Font { lib: self.0.clone(), face, font,
+            Ok(Font { cache: GlyphCache::default(), lib: self.0.clone(), face, font,
                       size: 0, dpi: 0, ellipsis, x_heights, space_codepoint })
         }
     }
@@ -1144,7 +1162,7 @@ impl FontOpener {
             let font = ptr::null_mut();
             let x_heights = (0, 0);
             let space_codepoint = FT_Get_Char_Index(face, ' ' as libc::c_ulong);
-            Ok(Font { lib: self.0.clone(), face, font,
+            Ok(Font { cache: GlyphCache::default(), lib: self.0.clone(), face, font,
                       size: 0, dpi: 0, ellipsis, x_heights, space_codepoint })
         }
     }
@@ -1198,6 +1216,7 @@ impl Font {
     }
 
     pub fn set_variations(&mut self, specs: &[&str]) {
+        self.cache = GlyphCache::default();
         unsafe {
             let mut varia = ptr::null_mut();
             let ret = FT_Get_MM_Var(self.face, &mut varia);
@@ -1242,6 +1261,7 @@ impl Font {
     }
 
     pub fn set_variations_from_name(&mut self, name: &str) -> bool {
+        self.cache = GlyphCache::default();
         let mut found = false;
 
         unsafe {
@@ -1580,18 +1600,42 @@ impl Font {
                     self.face
                 };
 
-                FT_Load_Glyph(face, glyph.codepoint, FT_LOAD_RENDER | FT_LOAD_NO_HINTING);
-
-                let glyph_slot = (*face).glyph;
-                let top_left = pos + glyph.offset + pt!((*glyph_slot).bitmap_left, -(*glyph_slot).bitmap_top);
-                let bitmap = &(*glyph_slot).bitmap;
-
-                for y in 0..bitmap.rows {
-                    for x in 0..bitmap.width {
-                        let blackness = *bitmap.buffer.offset((bitmap.pitch * y + x) as isize);
-                        let alpha = blackness as f32 / 255.0;
-                        let pt = top_left + pt!(x, y);
-                        fb.set_blended_pixel(pt.x as u32, pt.y as u32, color, alpha);
+                let key = (self.size, self.dpi, glyph.codepoint);
+                let origin = pos + glyph.offset;
+                if face == self.face {
+                    if let Some(mask) = self.cache.masks.get(&key) {
+                        fb.draw_mask(origin + mask.bearing, mask.width, &mask.data, color);
+                        pos += glyph.advance;
+                        continue;
+                    }
+                }
+                if FT_Load_Glyph(face, glyph.codepoint, FT_LOAD_RENDER | FT_LOAD_NO_HINTING) != FT_ERR_OK {
+                    pos += glyph.advance;
+                    continue;
+                }
+                let slot = (*face).glyph;
+                let bearing = pt!((*slot).bitmap_left, -(*slot).bitmap_top);
+                let bitmap = &(*slot).bitmap;
+                if bitmap.rows > 0 && bitmap.width > 0 && !bitmap.buffer.is_null() {
+                    let width = bitmap.width as usize;
+                    let top = origin + bearing;
+                    if bitmap.pitch == bitmap.width {
+                        // FreeType owns this slice until the next glyph load.
+                        let data = std::slice::from_raw_parts(bitmap.buffer, width * bitmap.rows as usize);
+                        fb.draw_mask(top, width, data, color);
+                        if face == self.face && data.len() <= 16384 {
+                            if self.cache.bytes + data.len() > 128 * 1024 || self.cache.masks.len() >= 256 {
+                                self.cache.masks.clear();
+                                self.cache.bytes = 0;
+                            }
+                            self.cache.bytes += data.len();
+                            self.cache.masks.insert(key, GlyphMask { bearing, width, data: data.to_vec() });
+                        }
+                    } else if bitmap.pitch.unsigned_abs() >= bitmap.width as u32 {
+                        for y in 0..bitmap.rows {
+                            let row = bitmap.buffer.offset(bitmap.pitch as isize * y as isize);
+                            fb.draw_mask(top + pt!(0,y), width, std::slice::from_raw_parts(row,width), color);
+                        }
                     }
                 }
 

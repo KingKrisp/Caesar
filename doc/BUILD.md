@@ -43,12 +43,26 @@ Install the required dependencies: *MuPDF 1.27.0*, *DjVuLibre*, *FreeType*, *Har
 
 ### Emulator
 
-Install one additional dependency: *SDL2*.
+The macOS emulator uses the separate Clara HD simulator app for display and
+input. The local launcher expects this checkout at `Caesar/Simulator` and
+the app at `Kobo Clara HD Simulator/Kobo Clara HD Simulator.app` beside the
+`Caesar` folder. Run `./run-emulator.sh` to build and open it.
 
-You can then run the emulator with:
+On first run, `scripts/seed-clara.py` needs a private Kobo filesystem copy
+at `../Kobo Copy` to create `../Simulator Data`. Keep both directories outside
+the repository. The emulator reads commands from stdin and writes binary
+frames to stdout. Run it through the app or a test harness.
+
+To benchmark text drawing without the display app, run this from the checkout
+after building the Mac libraries.
+
 ```sh
-./run-emulator.sh
+PRODUCT=nova MODEL_NUMBER=376 \
+LIBRARY_PATH="$PWD/thirdparty/mupdf/build/release:$(brew --prefix)/lib" \
+cargo run --release -p plato-core --example text_bench
 ```
+
+This times repeated text drawing only. It excludes layout and E Ink updates.
 
 ### Importer
 

@@ -120,6 +120,57 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
         Pixmap::new(200, 200, 1)
             .save(image.to_str().unwrap())
             .unwrap();
+        context.frontlight.set_intensity(35.);
+        context.frontlight.set_warmth(60.);
+        let mut panel = view::frontlight::FrontlightWindow::new(&mut context);
+        assert!(rect.contains(panel.rect()));
+        snapshot(&panel, &mut context, &format!("quick-{}", width));
+        let add = panel.children().last().unwrap().rect().center();
+        tap(&mut panel, add, &mut context);
+        snapshot(&panel, &mut context, &format!("new-preset-{}", width));
+        for ch in "Morning".chars() {
+            dispatch(&mut panel, Event::Keyboard(view::KeyboardEvent::Append(ch)), &mut context);
+        }
+        dispatch(&mut panel, Event::Keyboard(view::KeyboardEvent::Submit), &mut context);
+        assert_eq!(context.settings.frontlight_presets[0].name(), "Morning");
+        let list = panel.children().iter().find(|v| v.is::<view::presets_list::PresetsList>()).unwrap();
+        let preset = list.child(0).rect().center();
+        hold(&mut panel, preset, &mut context);
+        assert!(panel.rect().max.y <= context.kb_rect.min.y);
+        assert!(panel.children().iter().any(|child| child.is::<view::slider::Slider>()));
+        context.fb.clear(plato_core::color::WHITE);
+        snapshot(&panel, &mut context, &format!("rename-preset-{}", width));
+        select(&mut panel, EntryId::SetInputText(ViewId::PresetName, "Day".into()), &mut context);
+        let save = button_center(&panel, 2);
+        tap(&mut panel, save, &mut context);
+        assert_eq!(context.settings.frontlight_presets[0].name(), "Day");
+        for name in ["Evening", "Night"] {
+            tap(&mut panel, add, &mut context);
+            dispatch(&mut panel, Event::Submit(ViewId::PresetName, name.into()), &mut context);
+        }
+        assert_eq!(context.settings.frontlight_presets.len(), 3);
+        context.frontlight.set_intensity(10.);
+        let list = panel.children().iter().find(|v| v.is::<view::presets_list::PresetsList>()).unwrap();
+        let point = list.child(0).rect().center();
+        tap(&mut panel, point, &mut context);
+        assert_eq!(context.frontlight.levels().intensity, 35.);
+        assert_eq!(context.frontlight.levels().warmth, 60.);
+        context.fb.clear(plato_core::color::WHITE);
+        snapshot(&panel, &mut context, &format!("expanded-{}", width));
+        tap(&mut panel, add, &mut context);
+        dispatch(&mut panel, Event::Back, &mut context);
+        assert_eq!(context.settings.frontlight_presets.len(), 3);
+        for n in 0..8 {
+            tap(&mut panel, add, &mut context);
+            dispatch(&mut panel, Event::Submit(ViewId::PresetName, format!("Long preset name {}", n)), &mut context);
+        }
+        let list = panel.children().iter().find(|v| v.is::<view::presets_list::PresetsList>()).unwrap();
+        assert!(list.downcast_ref::<view::presets_list::PresetsList>().unwrap().page() > 0);
+        let last = list.children().last().unwrap().rect().center();
+        hold(&mut panel, last, &mut context);
+        let delete = button_center(&panel, 1);
+        tap(&mut panel, delete, &mut context);
+        assert_eq!(context.settings.frontlight_presets.len(), 10);
         let mut gallery = Gallery::new(rect, &mut rq, &mut context);
         let image_row = button_center(&gallery, 3);
         let left = Point::new(width as i32 / 5, image_row.y);
@@ -201,7 +252,7 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
             &mut context,
         );
         snapshot(&notes, &mut context, &format!("notes-{}", width));
-        let note_title = notes.child(0).child(1).rect().center();
+        let note_title = notes.child(0).child(5).rect().center();
         hold(&mut notes, note_title, &mut context);
         assert!(has_file_actions(&notes));
         select(&mut notes, EntryId::FileRename, &mut context);
@@ -220,21 +271,41 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
             !renamed.exists(),
             "deleted note must not be recreated by autosave"
         );
+        let (tx, _rx) = mpsc::channel();
+        let mut calc = view::calculator::Calculator::new(rect, &tx, &mut rq, &mut context).unwrap();
+        dispatch(&mut calc, Event::Focus(Some(ViewId::CalculatorInput)), &mut context);
+        for i in [1, 33, 37, 17, 40, 28, 32, 34, 12, 20, 17, 40] {
+            let key = calc.child(6).child(i).rect().center();
+            tap(&mut calc, key, &mut context);
+        }
+        snapshot(&calc, &mut context, &format!("calculator-{}", width));
+        let info = Preferences::system_info(rect, &mut rq, &mut context);
+        snapshot(&info, &mut context, &format!("info-{}", width));
         let mut prefs = Preferences::new(rect, &mut rq, &mut context);
+        for (slot, menu, name) in [(3, ViewId::BatteryMenu, "battery"), (4, ViewId::MainMenu, "menu")] {
+            let point = prefs.child(0).child(slot).rect().center();
+            tap(&mut prefs, point, &mut context);
+            assert!(prefs.children().iter().any(|child| child.view_id() == Some(menu)));
+            snapshot(&prefs, &mut context, &format!("{}-{}", name, width));
+            prefs = Preferences::new(rect, &mut rq, &mut context);
+        }
         select(&mut prefs, EntryId::SettingsSection(0), &mut context);
         snapshot(&prefs, &mut context, &format!("settings-{}", width));
 
         // Keep UI writes to Settings.toml inside the disposable fixture.
         std::env::set_current_dir(&root).unwrap();
-        let dark_mode = button_center(&prefs, 3);
-        tap(&mut prefs, dark_mode, &mut context);
-        assert!(context.settings.inverted);
-        let saved: Settings = toml::from_str(&std::fs::read_to_string("Settings.toml").unwrap()).unwrap();
-        assert!(saved.inverted);
-        tap(&mut prefs, dark_mode, &mut context);
-        assert!(!context.settings.inverted);
         select(&mut prefs, EntryId::SettingsSection(1), &mut context);
-        let clock_format = button_center(&prefs, 4);
+        let cover = button_center(&prefs, 1);
+        tap(&mut prefs, cover, &mut context);
+        assert!(!context.settings.sleep_cover);
+        let saved: Settings = toml::from_str(&std::fs::read_to_string("Settings.toml").unwrap()).unwrap();
+        assert!(!saved.sleep_cover);
+        assert_eq!(saved.frontlight_presets[0].name(), "Day");
+        snapshot(&prefs, &mut context, &format!("power-{}", width));
+        tap(&mut prefs, cover, &mut context);
+        assert!(context.settings.sleep_cover);
+        select(&mut prefs, EntryId::SettingsSection(6), &mut context);
+        let clock_format = button_center(&prefs, 0);
         tap(&mut prefs, clock_format, &mut context);
         assert_eq!(context.settings.time_format, "%I:%M %p");
         tap(&mut prefs, clock_format, &mut context);
@@ -242,8 +313,7 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
         std::env::set_current_dir(&assets).unwrap();
 
         select(&mut prefs, EntryId::SettingsSection(0), &mut context);
-        // Clara HD has a warmth row, so regular refresh is index 5.
-        select(&mut prefs, EntryId::SettingsChoose(5), &mut context);
+        select(&mut prefs, EntryId::SettingsChoose(2), &mut context);
         assert_eq!(context.settings.reader.refresh_rate.global.regular, 8);
         snapshot(&prefs, &mut context, &format!("refresh-{}", width));
         dispatch(&mut prefs, Event::Back, &mut context);
@@ -281,19 +351,18 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
         assert!(!context.settings.controls.bindings.contains_key(&Binding::TapEast));
         std::env::set_current_dir(&assets).unwrap();
 
-        let menu_button = prefs.child(0).child(5).rect().center();
+        let menu_button = prefs.child(0).child(4).rect().center();
         tap(&mut prefs, menu_button, &mut context);
         let main_menu = prefs.children().iter().find(|child| child.view_id() == Some(ViewId::MainMenu)).unwrap();
         let entries: Vec<_> = main_menu.children().iter().filter(|child| child.is::<MenuEntry>()).collect();
-        assert_eq!(entries.len(), 9);
-        let applications = entries[6].rect().center();
+        assert_eq!(entries.len(), 8);
+        let applications = entries[3].rect().center();
         tap(&mut prefs, applications, &mut context);
         let main_menu = prefs.children().iter().find(|child| child.view_id() == Some(ViewId::MainMenu)).unwrap();
         let apps = main_menu.children().iter().find(|child| child.is::<Menu>()).unwrap();
-        assert_eq!(apps.len(), 7);
-        assert!(apps.children().iter().all(|child| child.is::<MenuEntry>()));
+        assert_eq!(apps.children().iter().filter(|child| child.is::<MenuEntry>()).count(), 5);
         assert!(rect.contains(apps.rect()));
-        assert!(apps.child(0).rect().min.y < apps.child(6).rect().min.y);
+        assert!(apps.child(0).rect().min.y < apps.child(2).rect().min.y);
         snapshot(&prefs, &mut context, &format!("applications-{}", width));
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -39,10 +39,10 @@ impl BottomBar {
         children.push(Box::new(margin_width_icon) as Box<dyn View>);
         x_offset += labelled_icon_width;
 
-        let filler = Filler::new(rect![x_offset, rect.min.y,
-                                       x_offset + paddings[1], rect.max.y],
-                                 WHITE);
-        children.push(Box::new(filler) as Box<dyn View>);
+        let switch = crate::view::label::Label::new(
+            rect![x_offset, rect.min.y,x_offset+paddings[1],rect.max.y],
+            "Ivy".into(),crate::view::Align::Center).event(Some(Event::CalculatorKey("mode")));
+        children.push(Box::new(switch));
         x_offset += paddings[1];
 
         let font_size_rect = rect![x_offset, rect.min.y,
@@ -64,6 +64,11 @@ impl BottomBar {
             rect,
             children,
         }
+    }
+
+    pub fn mode(&mut self, scientific: bool, rq: &mut RenderQueue) {
+        self.children[2].downcast_mut::<crate::view::label::Label>().unwrap()
+            .update(if scientific { "Ivy" } else { "Sci" },rq);
     }
 
     pub fn update_font_size(&mut self, font_size: f32, rq: &mut RenderQueue) {

@@ -10,7 +10,15 @@ use crate::color::{TEXT_NORMAL, TEXT_INVERTED_HARD};
 use crate::unit::scale_by_dpi;
 use crate::context::Context;
 
+enum Appearance {
+    Button,
+    Row(Option<&'static str>),
+    Toolbar,
+    CalculatorKey,
+}
+
 pub struct Button {
+    appearance: Appearance,
     id: Id,
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
@@ -18,6 +26,7 @@ pub struct Button {
     hold_event: Option<Box<dyn Fn(Point) -> Event>>,
     text: String,
     value: Option<String>,
+    meter: Option<f32>,
     active: bool,
     pub disabled: bool,
 }
@@ -25,6 +34,7 @@ pub struct Button {
 impl Button {
     pub fn new(rect: Rectangle, event: Event, text: String) -> Button {
         Button {
+            appearance: Appearance::Button,
             id: ID_FEEDER.next(),
             rect,
             children: Vec::new(),
@@ -32,9 +42,82 @@ impl Button {
             hold_event: None,
             text,
             value: None,
+            meter: None,
             active: false,
             disabled: false,
         }
+    }
+
+    pub fn set_text(&mut self, text: &str, rq: &mut RenderQueue) {
+        self.text = text.into();
+        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+    }
+
+    pub fn list_row(mut self, mark: Option<&'static str>) -> Self {
+        self.appearance = Appearance::Row(mark);
+        self
+    }
+
+    pub(super) fn calculator_key(mut self) -> Self {
+        self.appearance = Appearance::CalculatorKey;
+        self
+    }
+
+    pub fn toolbar(mut self) -> Self {
+        self.appearance = Appearance::Toolbar;
+        self
+    }
+
+    fn render_row(&self, mark: Option<&str>, fb: &mut dyn Framebuffer, fonts: &mut Fonts) {
+        use crate::color::{BLACK, WHITE, GRAY04, GRAY11};
+        let dpi = CURRENT_DEVICE.dpi;
+        let inset = scale_by_dpi(44.0, dpi) as i32;
+        let gap = inset / 2;
+        let r = self.rect;
+        let left = r.min.x + inset;
+        let mut right = r.max.x - inset;
+        let ink = if self.active { WHITE } else { BLACK };
+        fb.draw_rectangle(&r, if self.active { BLACK } else { WHITE });
+        let line = scale_by_dpi(2.0, dpi) as i32;
+        fb.draw_rectangle(&rect![left, r.max.y-line, right, r.max.y], GRAY11);
+        if let Some(name) = mark {
+            let icon = &super::icon::ICONS_PIXMAPS[name];
+            let p = pt!(right - icon.width as i32, r.min.y + (r.height() as i32 - icon.height as i32)/2);
+            fb.draw_blended_pixmap(icon, p, ink);
+            right = p.x - gap;
+        }
+        let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
+        let y = r.max.y - (r.height() as i32 - font.x_heights.0 as i32)/2;
+        if let Some(value) = &self.value {
+            if mark.is_none() && !self.disabled {
+                right -= super::icon::ICONS_PIXMAPS["angle-right-small"].width as i32 + gap;
+            }
+            let label = font.plan(&self.text, None, None);
+            let room = right - left - gap;
+            let limit = (room - label.width).max(room * 2 / 5);
+            let plan = font.plan(value, Some(limit), None);
+            right -= plan.width;
+            font.render(fb, if self.active { WHITE } else { GRAY04 }, &plan, pt!(right, y));
+            right -= gap;
+            if let Some(fraction) = self.meter {
+                let start = left + label.width.max(room / 4) + gap;
+                let end = right.min(left + room / 2);
+                if end > start + gap {
+                    let y = r.center().y;
+                    let h = scale_by_dpi(8., dpi) as i32;
+                    let free = ((end-start) as f32 * fraction).round() as i32;
+                    fb.draw_rectangle(&rect![start,y-h,end,y+h], GRAY11);
+                    fb.draw_rectangle(&rect![start,y-h,start+free,y+h], BLACK);
+                }
+            }
+        }
+        let plan = font.plan(&self.text, Some(right - left), None);
+        font.render(fb, ink, &plan, pt!(left, y));
+    }
+
+    pub(super) fn with_meter(mut self, fraction: f32) -> Self {
+        self.meter = Some(fraction.clamp(0.,1.));
+        self
     }
 
     pub fn with_value(mut self, value: String) -> Self {
@@ -95,21 +178,46 @@ impl View for Button {
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
         let dpi = CURRENT_DEVICE.dpi;
 
+        if let Appearance::Row(mark) = self.appearance {
+            return self.render_row(mark, fb, fonts);
+        }
+        if matches!(self.appearance, Appearance::CalculatorKey) {
+            use crate::color::{BLACK, WHITE, GRAY12, GRAY14};
+            let number = self.text == "." || self.text.parse::<u8>().is_ok();
+            let (paper,ink) = if self.active != (self.text == "=") { (BLACK, WHITE) }
+                else if number { (WHITE, BLACK) }
+                else if matches!(self.text.as_str(), "+"|"−"|"×"|"÷"|"DEG"|"RAD") { (GRAY12,BLACK) }
+                else { (GRAY14, BLACK) };
+            let radius = scale_by_dpi(16.,dpi) as i32;
+            fb.draw_rounded_rectangle_with_border(&self.rect,&CornerSpec::Uniform(radius),
+                &BorderSpec { thickness: if number { 2 } else { 0 }, color: GRAY12 },&paper);
+            let mut style = NORMAL_STYLE;
+            style.size = if number { 605 } else { 505 };
+            let font = font_from_style(fonts,&style,dpi);
+            let plan = font.plan(&self.text,Some(self.rect.width() as i32 - 8),None);
+            let center = self.rect.center();
+            font.render(fb,ink,&plan,pt!(center.x-plan.width/2,center.y+font.x_heights.1 as i32/2));
+            return;
+        }
         let scheme = if self.active {
             TEXT_INVERTED_HARD
         } else {
             TEXT_NORMAL
         };
-        let foreground = if self.disabled { scheme[2] } else { scheme[1] };
-
-        let border_radius = scale_by_dpi(BORDER_RADIUS_LARGE, dpi) as i32;
-        let border_thickness = scale_by_dpi(THICKNESS_MEDIUM, dpi) as u16;
-
-        fb.draw_rounded_rectangle_with_border(&self.rect,
-                                              &CornerSpec::Uniform(border_radius),
-                                              &BorderSpec { thickness: border_thickness,
-                                                            color: foreground },
-                                              &scheme[0]);
+        let toolbar = matches!(self.appearance, Appearance::Toolbar);
+        let foreground = if self.disabled && !toolbar { scheme[2] } else { scheme[1] };
+        if toolbar {
+            let r = self.rect;
+            fb.draw_rectangle(&r, scheme[0]);
+            let (color, thickness) = if self.disabled { (scheme[1], 6.0) } else { (crate::color::GRAY11, 2.0) };
+            let y = r.max.y - scale_by_dpi(thickness, dpi) as i32;
+            fb.draw_rectangle(&rect![r.min.x, y, r.max.x, r.max.y], color);
+        } else {
+            let radius = scale_by_dpi(BORDER_RADIUS_LARGE, dpi) as i32;
+            let thickness = scale_by_dpi(THICKNESS_MEDIUM, dpi) as u16;
+            fb.draw_rounded_rectangle_with_border(&self.rect, &CornerSpec::Uniform(radius),
+                &BorderSpec { thickness, color: foreground }, &scheme[0]);
+        }
 
         let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
         let x_height = font.x_heights.0 as i32;

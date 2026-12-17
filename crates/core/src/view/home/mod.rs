@@ -103,10 +103,8 @@ impl Home {
         let current_page = 0;
         let mut shelf_index = 2;
 
-        let top_bar = TopBar::new(rect![rect.min.x, rect.min.y,
+        let top_bar = TopBar::library(rect![rect.min.x, rect.min.y,
                                         rect.max.x, rect.min.y + small_height - small_thickness],
-                                  Event::Toggle(ViewId::SearchBar),
-                                  sort_method.title(),
                                   context);
         children.push(Box::new(top_bar) as Box<dyn View>);
 
@@ -183,7 +181,7 @@ impl Home {
                                         pages_count,
                                         &library_settings.name,
                                         count,
-                                        false);
+                                        false, sort_method.title());
         children.push(Box::new(bottom_bar) as Box<dyn View>);
 
         rq.add(RenderData::new(id, rect, UpdateMode::Full));
@@ -406,7 +404,6 @@ impl Home {
             let top_bar = self.children[index].as_mut().downcast_mut::<TopBar>().unwrap();
             let name = if search_visible { "back" } else { "search" };
             top_bar.update_root_icon(name, rq);
-            top_bar.update_title_label(&self.sort_method.title(), rq);
         }
     }
 
@@ -418,6 +415,7 @@ impl Home {
             let selected_library = context.settings.selected_library;
             let library_settings = &context.settings.libraries[selected_library];
             bottom_bar.update_library_label(&library_settings.name, self.visible_books.len(), filter, rq);
+            bottom_bar.update_sort(&self.sort_method.title(), rq);
             bottom_bar.update_page_label(self.current_page, self.pages_count, rq);
             bottom_bar.update_icons(self.current_page, self.pages_count, rq);
         }

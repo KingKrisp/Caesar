@@ -93,7 +93,7 @@ impl Menu {
         let mut entry_height = x_height * 5;
         if view_id == ViewId::MainMenu {
             let fitted_height = (usable_space - border_space) / total_entries as i32;
-            entry_height = fitted_height.clamp(3 * x_height, entry_height);
+            entry_height = fitted_height.clamp(3 * x_height, small_height * 9 / 10);
         }
 
         let full_height = total_entries as i32 * entry_height + border_space;
@@ -128,7 +128,9 @@ impl Menu {
                          entries.iter().map(|e| font.plan(e.text(), None, None).width)
                                 .max().unwrap();
 
-        let entry_width = free_width.min(max_width);
+        let entry_width = if view_id == ViewId::MainMenu {
+            free_width.max(4 * small_height).min(max_width)
+        } else { free_width.min(max_width) };
 
         let (mut x_min, mut x_max) = if kind == MenuKind::SubMenu {
             let west_space = target.min.x;

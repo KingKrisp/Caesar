@@ -122,6 +122,13 @@ impl InputField {
         }
     }
 
+    pub(super) fn insert(&mut self, text: &str, rq: &mut RenderQueue) {
+        self.text.insert_str(self.cursor, text);
+        self.cursor += text.len();
+        self.partial.clear();
+        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+    }
+
     pub fn value(&self) -> &str { &self.text }
 
     pub fn text_before_cursor(&self) -> &str {

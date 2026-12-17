@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::cell::OnceCell;
+use crate::framebuffer::Pixmap;
 use crate::device::CURRENT_DEVICE;
 use crate::framebuffer::{Framebuffer, UpdateMode};
-use crate::view::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData, THICKNESS_SMALL};
+use crate::view::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData};
 use crate::font::{MD_TITLE, MD_AUTHOR, MD_YEAR, MD_KIND, MD_SIZE};
-use crate::color::{BLACK, WHITE, READING_PROGRESS};
+use crate::color::GRAY11;
 use crate::color::{TEXT_NORMAL, TEXT_INVERTED_HARD};
 use crate::gesture::GestureEvent;
 use crate::metadata::{Info, Status};
@@ -12,10 +14,13 @@ use crate::unit::scale_by_dpi;
 use crate::document::{HumanSize, Location, Document};
 use crate::document::pdf::PdfOpener;
 use crate::font::{Fonts, font_from_style};
-use crate::geom::{Rectangle, CornerSpec, BorderSpec, halves};
+use crate::geom::{Rectangle, halves};
 use crate::context::Context;
 
-const PROGRESS_HEIGHT: f32 = 13.0;
+// Reserve 100% for books explicitly marked finished.
+fn percent(progress: f32) -> u8 {
+    (progress * 100.0).round().clamp(0.0, 99.0) as u8
+}
 
 pub struct Book {
     id: Id,
@@ -26,6 +31,7 @@ pub struct Book {
     first_column: FirstColumn,
     second_column: SecondColumn,
     preview_path: Option<PathBuf>,
+    preview: OnceCell<Pixmap>,
     active: bool,
 }
 
@@ -41,6 +47,7 @@ impl Book {
             first_column,
             second_column,
             preview_path,
+            preview: OnceCell::new(),
             active: false,
         }
     }
@@ -62,6 +69,7 @@ impl View for Book {
             },
             Event::RefreshBookPreview(ref path, ref preview_path) => {
                 if self.info.file.path == *path {
+                    self.preview.take();
                     self.preview_path = preview_path.clone();
                     rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
                     true
@@ -123,7 +131,7 @@ impl View for Book {
             let th = self.rect.height() as i32 - x_height;
             let tw = 3 * th / 4;
 
-            if preview_path.exists() {
+            if self.preview.get().is_none() && preview_path.exists() {
                 if let Some((pixmap, _)) = PdfOpener::new().and_then(|opener| {
                     opener.open(preview_path)
                 }).and_then(|mut doc| {
@@ -132,15 +140,18 @@ impl View for Book {
                         doc.pixmap(Location::Exact(0), scale, CURRENT_DEVICE.color_samples())
                     })
                 }) {
-                    let dx = (tw - pixmap.width as i32) / 2;
-                    let dy = (th - pixmap.height as i32) / 2;
-                    let pt = pt!(self.rect.min.x + padding + dx,
-                                 self.rect.min.y + x_height / 2 + dy);
-                    fb.draw_pixmap(&pixmap, pt);
-                    if fb.inverted() {
-                        let rect = pixmap.rect() + pt;
-                        fb.invert_region(&rect);
-                    }
+                    self.preview.set(pixmap).ok();
+                }
+            }
+            if let Some(pixmap) = self.preview.get() {
+                let dx = (tw - pixmap.width as i32) / 2;
+                let dy = (th - pixmap.height as i32) / 2;
+                let pt = pt!(self.rect.min.x + padding + dx,
+                             self.rect.min.y + x_height / 2 + dy);
+                fb.draw_pixmap(pixmap, pt);
+                if fb.inverted() {
+                    let rect = pixmap.rect() + pt;
+                    fb.invert_region(&rect);
                 }
             }
 
@@ -207,30 +218,40 @@ impl View for Book {
                 font.render(fb, scheme[1], &plan, pt);
             },
             SecondColumn::Progress => {
-                let progress_height = scale_by_dpi(PROGRESS_HEIGHT, dpi) as i32;
-                let thickness = scale_by_dpi(THICKNESS_SMALL, dpi) as u16;
-                let (small_radius, big_radius) = halves(progress_height);
-                let center = pt!(self.rect.min.x + first_width + second_width / 2,
-                                 self.rect.min.y + self.rect.height() as i32 / 2);
+                let center = pt!(self.rect.min.x + first_width + second_width / 2, self.rect.center().y);
+                let radius = scale_by_dpi(45.0, dpi) as i32;
+                let stroke = scale_by_dpi(5.0, dpi) as i32;
                 match self.info.status() {
-                    Status::New | Status::Finished => {
-                        let color = if self.info.reader.is_none() { WHITE } else { BLACK };
-                        fb.draw_rounded_rectangle_with_border(&rect![center - pt!(small_radius, small_radius),
-                                                                     center + pt!(big_radius, big_radius)],
-                                                              &CornerSpec::Uniform(small_radius),
-                                                              &BorderSpec { thickness, color: BLACK },
-                                                              &color);
+                    Status::New => {
+                        // Keep untouched rows quiet.
+                        let dot = radius / 4;
+                        fb.draw_disk(center, dot, scheme[2]);
+                        fb.draw_disk(center, dot - (stroke / 2).max(1), scheme[0]);
+                    },
+                    Status::Finished => {
+                        fb.draw_disk(center, radius / 4, scheme[1]);
                     },
                     Status::Reading(progress) => {
-                        let progress_width = 2 * (second_width - padding) / 3;
-                        let (small_progress_width, big_progress_width) = halves(progress_width);
-                        let x_offset = center.x - progress_width / 2 +
-                                       (progress_width as f32 * progress.min(1.0)) as i32;
-                        fb.draw_rounded_rectangle_with_border(&rect![center - pt!(small_progress_width, small_radius),
-                                                                     center + pt!(big_progress_width, big_radius)],
-                                                              &CornerSpec::Uniform(small_radius),
-                                                              &BorderSpec { thickness, color: BLACK },
-                                                              &|x, _| if x < x_offset { READING_PROGRESS } else { WHITE });
+                        let value = percent(progress);
+                        let angle = std::f32::consts::TAU * value as f32 / 100.0;
+                        let (sin, cos) = angle.sin_cos();
+                        let ring = rect![center - radius, center + radius];
+                        // Clockwise from twelve. A cross product avoids per-pixel trig.
+                        fb.draw_rounded_rectangle_with_border(&ring, &crate::geom::CornerSpec::Uniform(radius),
+                            &crate::geom::BorderSpec { thickness: 0, color: scheme[0] },
+                            &|x, y| {
+                                let dx = x - center.x;
+                                let dy = y - center.y;
+                                let before = dx as f32 * cos + dy as f32 * sin <= 0.0;
+                                let filled = if value <= 50 { dx >= 0 && before && value > 0 }
+                                             else { dx >= 0 || before };
+                                if filled { scheme[1] } else { GRAY11 }
+                            });
+                        fb.draw_disk(center, radius - stroke, scheme[0]);
+                        let font = font_from_style(fonts, &MD_SIZE, dpi);
+                        let plan = font.plan(&format!("{}%", value), Some(2 * (radius - stroke)), None);
+                        let baseline = center.y + font.x_heights.1 as i32 / 2;
+                        font.render(fb, scheme[1], &plan, pt!(center.x - plan.width / 2, baseline));
                     }
                 }
             },

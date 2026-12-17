@@ -47,7 +47,7 @@ impl LibraryLabel {
         }
     }
 
-    fn text(&self) -> String {
+    fn text(&self, compact: bool) -> String {
         let subject = if self.filter {
             if self.count != 1 {
                 "matches"
@@ -62,7 +62,9 @@ impl LibraryLabel {
             }
         };
 
-        if self.count == 0 {
+        if compact {
+            format!("{} {}", self.count, subject)
+        } else if self.count == 0 {
             format!("{} (No {})", self.name, subject)
         } else {
             format!("{} ({} {})", self.name, self.count, subject)
@@ -87,7 +89,10 @@ impl View for LibraryLabel {
         let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
         let padding = font.em() as i32 / 2;
         let max_width = self.rect.width().saturating_sub(2 * padding as u32) as i32;
-        let plan = font.plan(&self.text(), Some(max_width), None);
+        let mut plan = font.plan(&self.text(false), None, None);
+        if plan.width > max_width {
+            plan = font.plan(&self.text(true), Some(max_width), None);
+        }
         let dx = padding + (max_width - plan.width) / 2;
         let dy = (self.rect.height() as i32 - font.x_heights.0 as i32) / 2;
         let pt = pt!(self.rect.min.x + dx, self.rect.max.y - dy);

@@ -116,53 +116,46 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
 
         let rotation = CURRENT_DEVICE.to_canonical(context.display.rotation);
         let rotate = (0..4).map(|n|
-            EntryKind::RadioButton((n as i16 * 90).to_string(),
+            EntryKind::RadioButton(format!("{}°", n as i16 * 90),
                                    EntryId::Rotate(CURRENT_DEVICE.from_canonical(n)),
                                    n == rotation)
         ).collect::<Vec<EntryKind>>();
 
-        let apps = vec![EntryKind::Command("Dictionary".to_string(),
-                                           EntryId::Launch(AppCmd::Dictionary { query: "".to_string(), language: "".to_string() })),
-                        EntryKind::Command("Calculator".to_string(),
-                                           EntryId::Launch(AppCmd::Calculator)),
-                        EntryKind::Command("Sketch".to_string(),
-                                           EntryId::Launch(AppCmd::Sketch)),
-                        EntryKind::Command("Gallery".to_string(),
-                                           EntryId::Launch(AppCmd::Gallery)),
-                        EntryKind::Command("Notes".to_string(),
-                                           EntryId::Launch(AppCmd::Notes)),
-                        EntryKind::Command("Touch Events".to_string(),
-                                           EntryId::Launch(AppCmd::TouchEvents)),
-                        EntryKind::Command("Rotation Values".to_string(),
-                                           EntryId::Launch(AppCmd::RotationValues))];
-        let mut entries = vec![EntryKind::Command("Settings".to_string(), EntryId::Launch(AppCmd::Settings)),
-                               EntryKind::Command("About".to_string(),
-                                                  EntryId::About),
-                               EntryKind::Command("System Info".to_string(),
-                                                  EntryId::SystemInfo),
-                               EntryKind::Separator,
-                               EntryKind::CheckBox("Invert Colors".to_string(),
-                                                   EntryId::ToggleInverted,
-                                                   context.fb.inverted()),
-                               EntryKind::Separator,
-                               EntryKind::SubMenu("Rotate".to_string(), rotate),
-                               EntryKind::Command("Take Screenshot".to_string(),
-                                                  EntryId::TakeScreenshot),
-                               EntryKind::Separator,
-                               EntryKind::SubMenu("Applications".to_string(), apps),
-                               EntryKind::Separator];
+        let tools = vec![
+            EntryKind::Command("Dictionary".into(), EntryId::Launch(AppCmd::Dictionary {
+                query: String::new(), language: String::new(),
+            })),
+            EntryKind::Command("Calculator".into(), EntryId::Launch(AppCmd::Calculator)),
+            EntryKind::Command("Sketch".into(), EntryId::Launch(AppCmd::Sketch)),
+            EntryKind::Separator,
+            EntryKind::Command("Touch events".into(), EntryId::Launch(AppCmd::TouchEvents)),
+            EntryKind::Command("Rotation values".into(), EntryId::Launch(AppCmd::RotationValues)),
+        ];
+        let exit = if cfg!(target_arch = "arm") { "Power off" } else { "Quit" };
+        let mut entries = vec![
+            EntryKind::Command("Settings".into(), EntryId::Launch(AppCmd::Settings)),
+            EntryKind::Separator,
+            EntryKind::Command("Notes".into(), EntryId::Launch(AppCmd::Notes)),
+            EntryKind::Command("Gallery".into(), EntryId::Launch(AppCmd::Gallery)),
+            EntryKind::SubMenu("Tools".into(), tools),
+            EntryKind::Separator,
+            EntryKind::SubMenu("Rotate".into(), rotate),
+            EntryKind::Command("Take screenshot".into(), EntryId::TakeScreenshot),
+            EntryKind::Separator,
+            EntryKind::Command("System info".into(), EntryId::SystemInfo),
+            EntryKind::Command(exit.into(), EntryId::Quit),
+        ];
 
-        entries.push(EntryKind::Command("Reboot".to_string(), EntryId::Reboot));
-        let exit_label = if cfg!(target_arch = "arm") { "Power Off" } else { "Quit" };
-        entries.push(EntryKind::Command(exit_label.to_string(), EntryId::Quit));
-
+        if cfg!(target_arch = "arm") {
+            entries.insert(8, EntryKind::Command("Reboot".into(), EntryId::Reboot));
+        }
         if CURRENT_DEVICE.has_page_turn_buttons() {
             let button_scheme = context.settings.button_scheme;
             let button_schemes = vec![
                 EntryKind::RadioButton(ButtonScheme::Natural.to_string(), EntryId::SetButtonScheme(ButtonScheme::Natural), button_scheme == ButtonScheme::Natural),
                 EntryKind::RadioButton(ButtonScheme::Inverted.to_string(), EntryId::SetButtonScheme(ButtonScheme::Inverted), button_scheme == ButtonScheme::Inverted),
             ];
-            entries.insert(5, EntryKind::SubMenu("Button Scheme".to_string(), button_schemes));
+            entries.insert(7, EntryKind::SubMenu("Button Scheme".to_string(), button_schemes));
         }
 
         if CURRENT_DEVICE.has_gyroscope() {
@@ -174,7 +167,7 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
                 EntryKind::RadioButton("Landscape".to_string(), EntryId::SetRotationLock(Some(RotationLock::Landscape)), rotation_lock == Some(RotationLock::Landscape)),
                 EntryKind::RadioButton("Ignore".to_string(), EntryId::SetRotationLock(Some(RotationLock::Current)), rotation_lock == Some(RotationLock::Current)),
             ];
-            entries.insert(5, EntryKind::SubMenu("Gyroscope".to_string(), gyro));
+            entries.insert(7, EntryKind::SubMenu("Gyroscope".to_string(), gyro));
         }
 
         let main_menu = Menu::new(rect, ViewId::MainMenu, MenuKind::DropDown, entries, context);
@@ -199,9 +192,19 @@ pub fn toggle_battery_menu(view: &mut dyn View, rect: Rectangle, enable: Option<
 
         match context.battery.status().ok().zip(context.battery.capacity().ok()) {
             Some((status, capacity)) => {
-                for (i, (s, c)) in status.iter().zip(capacity.iter()).enumerate() {
-                    entries.push(EntryKind::Message(format!("{:?} {}%", s, c),
-                                                    if i > 0 { Some("cover".to_string()) } else { None }));
+                let level = capacity[0];
+                let minutes = context.battery.remaining_minutes(level);
+                let estimate = match (minutes / 60, minutes % 60) {
+                    (0, m) => format!("About {m} min left"),
+                    (h, 0) => format!("About {h} h left"),
+                    (h, m) => format!("About {h} h {m} min left"),
+                };
+                entries.push(EntryKind::Message(estimate, None));
+                if status[0].is_wired() {
+                    entries.push(EntryKind::Message(format!("{:?}", status[0]), None));
+                }
+                if let Some(cover) = capacity.get(1) {
+                    entries.push(EntryKind::Message(format!("Cover {:.0}%", cover), None));
                 }
             },
             _ => {

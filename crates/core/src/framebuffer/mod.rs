@@ -4,6 +4,7 @@ mod mxcfb_sys;
 mod sunxi_sys;
 mod image;
 mod transform;
+pub use self::transform::{transform_dither_g16, transform_dither_g2};
 mod kobo1;
 mod kobo2;
 
@@ -80,6 +81,10 @@ pub trait Framebuffer {
     }
 
     fn draw_rectangle(&mut self, rect: &Rectangle, color: Color) {
+        self.draw_rectangle_pixels(rect, color);
+    }
+
+    fn draw_rectangle_pixels(&mut self, rect: &Rectangle, color: Color) {
         for y in rect.min.y..rect.max.y {
             for x in rect.min.x..rect.max.x {
                 self.set_pixel(x as u32, y as u32, color);
@@ -115,18 +120,35 @@ pub trait Framebuffer {
                             border_color);
     }
 
-    fn draw_pixmap(&mut self, pixmap: &Pixmap, pt: Point) {
-        for y in 0..pixmap.height {
-            for x in 0..pixmap.width {
-                let px = x + pt.x as u32;
-                let py = y + pt.y as u32;
-                let color = pixmap.get_pixel(x, y);
-                self.set_pixel(px, py, color);
+    fn draw_mask(&mut self, origin: Point, width: usize, data: &[u8], color: Color) {
+        self.draw_mask_pixels(origin, width, data, color);
+    }
+
+    fn draw_mask_pixels(&mut self, origin: Point, width: usize, data: &[u8], color: Color) {
+        let (w,h) = self.dims();
+        for (dy,row) in data.chunks_exact(width).enumerate() {
+            let y = (origin.y + dy as i32) as u32;
+            if y >= h { continue; }
+            for (dx,&coverage) in row.iter().enumerate() {
+                let x = (origin.x + dx as i32) as u32;
+                if coverage != 0 && x < w {
+                    self.set_blended_pixel(x, y, color, coverage as f32 / 255.);
+                }
             }
         }
     }
 
+    fn draw_pixmap(&mut self, pixmap: &Pixmap, pt: Point) {
+        if let Some(dest) = (pixmap.rect() + pt).intersection(&self.rect()) {
+            self.draw_framed_pixmap(pixmap, &(dest - pt), dest.min);
+        }
+    }
+
     fn draw_framed_pixmap(&mut self, pixmap: &Pixmap, rect: &Rectangle, pt: Point) {
+        self.draw_framed_pixmap_pixels(pixmap, rect, pt);
+    }
+
+    fn draw_framed_pixmap_pixels(&mut self, pixmap: &Pixmap, rect: &Rectangle, pt: Point) {
         for y in rect.min.y..rect.max.y {
             for x in rect.min.x..rect.max.x {
                 let px = x - rect.min.x + pt.x;
@@ -144,21 +166,22 @@ pub trait Framebuffer {
         }
         let rem_gray = 255.0 - gray;
         let inv_exponent = 1.0 / exponent;
+        let table: [u8; 256] = std::array::from_fn(|comp| {
+            let c = comp as f32;
+            if c < gray {
+                (gray * (c / gray).powf(exponent)) as u8
+            } else if c > gray {
+                (gray + rem_gray * ((c - gray) / rem_gray).powf(inv_exponent)) as u8
+            } else {
+                gray as u8
+            }
+        });
         for y in rect.min.y..rect.max.y {
             for x in rect.min.x..rect.max.x {
                 let px = x - rect.min.x + pt.x;
                 let py = y - rect.min.y + pt.y;
                 let raw_color = pixmap.get_pixel(x as u32, y as u32);
-                let color = raw_color.apply(|comp| {
-                    let c = comp as f32;
-                    if c < gray {
-                        (gray * (c / gray).powf(exponent)) as u8
-                    } else if c > gray {
-                        (gray + rem_gray * ((c - gray) / rem_gray).powf(inv_exponent)) as u8
-                    } else {
-                        gray as u8
-                    }
-                });
+                let color = raw_color.apply(|c| table[c as usize]);
                 self.set_pixel(px as u32, py as u32, color);
             }
         }

@@ -1,5 +1,5 @@
 use std::thread;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use lazy_static::lazy_static;
 use super::book::Book;
@@ -31,6 +31,7 @@ pub struct Shelf {
     first_column: FirstColumn,
     second_column: SecondColumn,
     thumbnail_previews: bool,
+    preview_batch: Arc<()>,
 }
 
 impl Shelf {
@@ -47,6 +48,7 @@ impl Shelf {
             first_column,
             second_column,
             thumbnail_previews,
+            preview_batch: Arc::new(()),
         }
     }
 
@@ -73,6 +75,8 @@ impl Shelf {
         let mut y_pos = self.rect.min.y;
         let th = big_height;
         let tw = 3 * th / 4;
+        self.preview_batch = Arc::new(());
+        let mut missing = Vec::new();
 
         for (index, info) in metadata.iter().enumerate() {
             let y_min = y_pos + if index > 0 { big_thickness } else { 0 };
@@ -81,22 +85,7 @@ impl Shelf {
             let preview_path: Option<PathBuf> = if self.thumbnail_previews {
                 let thumb_path = context.library.thumbnail_preview(&info.file.path);
                 if !thumb_path.exists() {
-                    let hub2 = hub.clone();
-                    let thumb_path2 = thumb_path.to_string_lossy().into_owned();
-                    let path = info.file.path.clone();
-                    let full_path = context.library.home.join(&info.file.path);
-                    thread::spawn(move || {
-                        // This is a hack to circumvent a segfault (EXC_BAD_ACCESS)
-                        // triggered by loading multiple jp2 pixmaps in parallel.
-                        let _guard = EXCLUSIVE_ACCESS.lock().unwrap();
-                        open(full_path).and_then(|mut doc| {
-                            doc.preview_pixmap(tw as f32, th as f32, CURRENT_DEVICE.color_samples())
-                        }).map(|pixmap| {
-                            if pixmap.save(&thumb_path2).is_ok() {
-                                hub2.send(Event::RefreshBookPreview(path, Some(PathBuf::from(thumb_path2)))).ok();
-                            }
-                        })
-                    });
+                    missing.push((info.file.path.clone(), thumb_path));
                     Some(PathBuf::default())
                 } else {
                     Some(thumb_path)
@@ -122,6 +111,29 @@ impl Shelf {
             }
 
             y_pos += book_heights[index];
+        }
+
+        if !missing.is_empty() {
+            // JP2 decoding must remain serialized. Drop queued work as soon
+            // as the user moves to a different shelf page.
+            let batch = Arc::downgrade(&self.preview_batch);
+            let home = context.library.home.clone();
+            let hub = hub.clone();
+            thread::spawn(move || {
+                for (path, thumb) in missing {
+                    let _guard = EXCLUSIVE_ACCESS.lock().unwrap();
+                    if batch.upgrade().is_none() { break; }
+                    if !thumb.exists() {
+                        let Some(image) = open(home.join(&path)).and_then(|mut doc|
+                            doc.preview_pixmap(tw as f32, th as f32, CURRENT_DEVICE.color_samples()))
+                            else { continue };
+                        if image.save(&thumb.to_string_lossy()).is_err() { continue; }
+                    }
+                    if batch.upgrade().is_some() {
+                        hub.send(Event::RefreshBookPreview(path, Some(thumb))).ok();
+                    }
+                }
+            });
         }
 
         if metadata.len() < max_lines {

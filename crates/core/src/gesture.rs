@@ -1,9 +1,7 @@
 use std::fmt;
 use std::sync::mpsc::{self, Sender, Receiver};
-use std::sync::{Arc, Mutex};
 use fxhash::FxHashMap;
-use std::f64;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::thread;
 use crate::unit::mm_to_px;
 use crate::input::{DeviceEvent, FingerStatus, ButtonCode, ButtonStatus};
@@ -105,7 +103,7 @@ impl fmt::Display for GestureEvent {
 
 #[derive(Debug)]
 pub struct TouchState {
-    time: f64,
+    deadline: Option<Instant>,
     held: bool,
     positions: Vec<Point>,
 }
@@ -117,72 +115,73 @@ pub fn gesture_events(rx: Receiver<DeviceEvent>) -> Receiver<Event> {
 }
 
 pub fn parse_gesture_events(rx: &Receiver<DeviceEvent>, ty: &Sender<Event>) {
-    let contacts: Arc<Mutex<FxHashMap<i32, TouchState>>> = Arc::new(Mutex::new(FxHashMap::default()));
-    let buttons: Arc<Mutex<FxHashMap<ButtonCode, f64>>> = Arc::new(Mutex::new(FxHashMap::default()));
-    let segments: Arc<Mutex<Vec<Vec<Point>>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut ct: FxHashMap<i32, TouchState> = FxHashMap::default();
+    let mut buttons: FxHashMap<ButtonCode, (Instant, bool)> = FxHashMap::default();
+    let mut sg: Vec<Vec<Point>> = Vec::new();
     let tap_jitter = mm_to_px(TAP_JITTER_MM, CURRENT_DEVICE.dpi);
     let hold_jitter = mm_to_px(HOLD_JITTER_MM, CURRENT_DEVICE.dpi);
 
-    while let Ok(evt) = rx.recv() {
-        ty.send(Event::Device(evt)).ok();
-        match evt {
-            DeviceEvent::Finger { status: FingerStatus::Down, position, id, time } => {
-                let mut ct = contacts.lock().unwrap();
-                ct.insert(id, TouchState { time, held: false, positions: vec![position] });
-                let ty = ty.clone();
-                let contacts = contacts.clone();
-                let segments = segments.clone();
-                thread::spawn(move || {
-                    let mut held = false;
-                    thread::sleep(HOLD_DELAY_SHORT);
-                    {
-                        let mut ct = contacts.lock().unwrap();
-                        let sg = segments.lock().unwrap();
-                        if ct.len() > 1 || !sg.is_empty() {
-                            return;
-                        }
-                        if let Some(ts) = ct.get(&id) {
-                            let tp = &ts.positions;
-                            if (ts.time - time).abs() < f64::EPSILON && (tp[tp.len()-1] - position).length() < hold_jitter
-                                                                     && (tp[tp.len()/2] - position).length() < hold_jitter {
-                                held = true;
-                                ty.send(Event::Gesture(GestureEvent::HoldFingerShort(position, id))).ok();
-                            }
-                        }
-                        if held {
-                            if let Some(ts) = ct.get_mut(&id) {
-                                ts.held = true;
-                            }
+    // Keep deadlines on the input thread. Releasing a key or finger cancels
+    // its timer immediately, and an idle reader can block indefinitely.
+    loop {
+        let deadline = ct.values().filter_map(|t| t.deadline)
+            .chain(buttons.values().map(|(due,_)| *due)).min();
+        let evt = if let Some(due) = deadline {
+            let now = Instant::now();
+            if now >= due {
+                let single = ct.len() == 1 && sg.is_empty();
+                for (&id,touch) in &mut ct {
+                    let Some(at) = touch.deadline.filter(|at| *at <= now) else { continue };
+                    touch.deadline = None;
+                    let points = &touch.positions;
+                    let start = points[0];
+                    if single && (points[points.len()-1] - start).length() < hold_jitter
+                              && (points[points.len()/2] - start).length() < hold_jitter {
+                        let gesture = if touch.held {
+                            GestureEvent::HoldFingerLong(start,id)
                         } else {
-                            return;
-                        }
+                            touch.held = true;
+                            touch.deadline = Some(at + (HOLD_DELAY_LONG - HOLD_DELAY_SHORT));
+                            GestureEvent::HoldFingerShort(start,id)
+                        };
+                        ty.send(Event::Gesture(gesture)).ok();
                     }
-                    thread::sleep(HOLD_DELAY_LONG - HOLD_DELAY_SHORT);
-                    {
-                        let mut ct = contacts.lock().unwrap();
-                        let sg = segments.lock().unwrap();
-                        if ct.len() > 1 || !sg.is_empty() {
-                            return;
-                        }
-                        if let Some(ts) = ct.get_mut(&id) {
-                            let tp = &ts.positions;
-                            if (ts.time - time).abs() < f64::EPSILON && (tp[tp.len()-1] - position).length() < hold_jitter
-                                                                     && (tp[tp.len()/2] - position).length() < hold_jitter {
-                                ty.send(Event::Gesture(GestureEvent::HoldFingerLong(position, id))).ok();
-                            }
-                        }
+                }
+                buttons.retain(|&code,(at,held)| {
+                    if *at > now { return true; }
+                    if *held {
+                        ty.send(Event::Gesture(GestureEvent::HoldButtonLong(code))).ok();
+                        false
+                    } else {
+                        ty.send(Event::Gesture(GestureEvent::HoldButtonShort(code))).ok();
+                        *held = true;
+                        *at += HOLD_DELAY_LONG - HOLD_DELAY_SHORT;
+                        true
                     }
                 });
+                continue;
+            }
+            match rx.recv_timeout(due-now) {
+                Ok(evt) => evt,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            let Ok(evt) = rx.recv() else { break };
+            evt
+        };
+        if ty.send(Event::Device(evt)).is_err() { break; }
+        match evt {
+            DeviceEvent::Finger { status: FingerStatus::Down, position, id, .. } => {
+                ct.insert(id, TouchState { deadline: Some(Instant::now()+HOLD_DELAY_SHORT),
+                                           held: false, positions: vec![position] });
             },
             DeviceEvent::Finger { status: FingerStatus::Motion, position, id, .. } => {
-                let mut ct = contacts.lock().unwrap();
                 if let Some(ref mut ts) = ct.get_mut(&id) {
                     ts.positions.push(position);
                 }
             },
             DeviceEvent::Finger { status: FingerStatus::Up, position, id, .. } => {
-                let mut ct = contacts.lock().unwrap();
-                let mut sg = segments.lock().unwrap();
                 if let Some(mut ts) = ct.remove(&id) {
                     if !ts.held {
                         ts.positions.push(position);
@@ -292,35 +291,11 @@ pub fn parse_gesture_events(rx: &Receiver<DeviceEvent>, ty: &Sender<Event>) {
                     }
                 }
             },
-            DeviceEvent::Button { status: ButtonStatus::Pressed, code, time } => {
-                let mut bt = buttons.lock().unwrap();
-                bt.insert(code, time);
-                let ty = ty.clone();
-                let buttons = buttons.clone();
-                thread::spawn(move || {
-                    thread::sleep(HOLD_DELAY_SHORT);
-                    {
-                        let bt = buttons.lock().unwrap();
-                        if let Some(&initial_time) = bt.get(&code) {
-                            if (initial_time - time).abs() < f64::EPSILON {
-                                ty.send(Event::Gesture(GestureEvent::HoldButtonShort(code))).ok();
-                            }
-                        }
-                    }
-                    thread::sleep(HOLD_DELAY_LONG - HOLD_DELAY_SHORT);
-                    {
-                        let bt = buttons.lock().unwrap();
-                        if let Some(&initial_time) = bt.get(&code) {
-                            if (initial_time - time).abs() < f64::EPSILON {
-                                ty.send(Event::Gesture(GestureEvent::HoldButtonLong(code))).ok();
-                            }
-                        }
-                    }
-                });
+            DeviceEvent::Button { status: ButtonStatus::Pressed, code, .. } => {
+                buttons.insert(code, (Instant::now()+HOLD_DELAY_SHORT, false));
             },
             DeviceEvent::Button { status: ButtonStatus::Released, code, .. } => {
-                let mut bt = buttons.lock().unwrap();
-                bt.remove(&code);
+                buttons.remove(&code);
             },
             _ => (),
         }
@@ -374,5 +349,34 @@ fn interpret_segment(sp: &[Point], tap_jitter: f32) -> GestureEvent {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+    #[test]
+    fn release_cancels_holds_and_long_press_does_not_tap() {
+        let (tx, rx) = mpsc::channel();
+        let events = gesture_events(rx);
+        let finger = |id, status| DeviceEvent::Finger { id, status, position: Point::new(30,40), time: 0. };
+        let send = |event| tx.send(event).unwrap();
+        let receive = || events.recv_timeout(Duration::from_secs(3)).unwrap();
+        send(finger(0,FingerStatus::Down));
+        send(finger(0,FingerStatus::Up));
+        receive(); receive();
+        assert!(matches!(receive(),Event::Gesture(GestureEvent::Tap(_))));
+        for status in [ButtonStatus::Pressed, ButtonStatus::Released] {
+            send(DeviceEvent::Button { status, code:ButtonCode::Power, time:0. });
+            receive();
+        }
+        send(finger(1,FingerStatus::Down));
+        receive();
+        assert!(matches!(receive(),Event::Gesture(GestureEvent::HoldFingerShort(_,1))));
+        assert!(matches!(receive(),Event::Gesture(GestureEvent::HoldFingerLong(_,1))));
+        send(finger(1,FingerStatus::Up));
+        receive();
+        drop(tx);
+        assert!(events.recv_timeout(Duration::from_secs(1)).is_err());
     }
 }

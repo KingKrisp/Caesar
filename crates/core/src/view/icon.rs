@@ -33,6 +33,39 @@ lazy_static! {
             let pixmap = doc.page(0).and_then(|p| p.pixmap(scale, 1)).unwrap();
             m.insert(name, pixmap);
         }
+        // Built in so existing readers do not need a new icons directory.
+        let size = (1792.0 * scale).round() as u32;
+        let u = |n: i32| (n as f32 * size as f32 / 56.0).round() as i32;
+        let point = |x, y| crate::geom::Point::new(u(x), u(y));
+        let (ink, paper) = (crate::color::BLACK, crate::color::WHITE);
+        for name in ["moon", "add-preset", "bulb", "bulb-off"] {
+            let mut image = Pixmap::new(size, size, 1);
+            image.clear(paper);
+            let stroke = u(2).max(1) as f32;
+            match name {
+                "moon" => {
+                    image.draw_disk(point(26, 30), u(22), ink);
+                    image.draw_disk(point(35, 21), u(20), paper);
+                },
+                "add-preset" => {
+                    image.draw_segment(point(9,28), point(47,28), stroke, stroke, ink);
+                    image.draw_segment(point(28,9), point(28,47), stroke, stroke, ink);
+                },
+                _ => {
+                    image.draw_disk(point(28,21), u(17), ink);
+                    if name == "bulb-off" { image.draw_disk(point(28,21), u(13), paper); }
+                    for y in [40, 46, 52] {
+                        let half = if y == 52 { 4 } else { 8 };
+                        image.draw_segment(point(28-half,y), point(28+half,y), stroke, stroke, ink);
+                    }
+                    if name == "bulb-off" {
+                        image.draw_segment(point(5,5), point(50,50), stroke*2., stroke*2., paper);
+                        image.draw_segment(point(5,5), point(50,50), stroke, stroke, ink);
+                    }
+                },
+            }
+            m.insert(name, image);
+        }
         m
     };
 }

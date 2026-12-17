@@ -1,314 +1,367 @@
-use crate::device::CURRENT_DEVICE;
-use crate::framebuffer::{Framebuffer, UpdateMode};
-use crate::geom::{Rectangle, CornerSpec, BorderSpec};
-use crate::font::{Fonts, font_from_style, NORMAL_STYLE};
-use super::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData, ViewId, EntryId, SliderId, Align};
-use super::{SMALL_BAR_HEIGHT, THICKNESS_LARGE, BORDER_RADIUS_MEDIUM};
-use super::label::Label;
 use super::button::Button;
-use super::slider::Slider;
 use super::icon::Icon;
+use super::input_field::InputField;
+use super::keyboard::Keyboard;
+use super::label::Label;
 use super::presets_list::PresetsList;
-use super::common::shift;
+use super::slider::Slider;
+use super::{Align, Bus, EntryId, Event, Hub, Id, RenderData, RenderQueue, SliderId, View, ViewId, ID_FEEDER};
+use super::{BORDER_RADIUS_MEDIUM, SMALL_BAR_HEIGHT, THICKNESS_LARGE};
+use crate::device::CURRENT_DEVICE;
+use crate::font::Fonts;
+use crate::framebuffer::{Framebuffer, UpdateMode};
+use crate::geom::{BorderSpec, CornerSpec, Rectangle};
+
+use crate::color::{BLACK, WHITE};
+use crate::context::Context;
 use crate::frontlight::LightLevels;
 use crate::gesture::GestureEvent;
-use crate::settings::{LightPreset, guess_frontlight};
-use crate::color::{BLACK, WHITE};
+use crate::settings::{guess_frontlight, LightPreset};
 use crate::unit::scale_by_dpi;
-use crate::context::Context;
 
-const LABEL_SAVE: &str = "Save";
-const LABEL_GUESS: &str = "Guess";
+struct Editor {
+    index: Option<usize>,
+    previous_keyboard: Rectangle,
+    name: String,
+}
 
 pub struct FrontlightWindow {
     id: Id,
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
+    editor: Option<Editor>,
+    page: usize,
 }
 
 impl FrontlightWindow {
-    pub fn new(context: &mut Context) -> FrontlightWindow {
-        let id = ID_FEEDER.next();
-        let fonts = &mut context.fonts;
-        let levels = context.frontlight.levels();
-        let presets = &context.settings.frontlight_presets;
-        let mut children = Vec::new();
+    pub fn new(context: &mut Context) -> Self {
+        let mut panel = Self {
+            id: ID_FEEDER.next(),
+            rect: Rectangle::default(),
+            children: Vec::new(),
+            editor: None,
+            page: 0,
+        };
+        panel.layout(context);
+        panel
+    }
+
+    fn layout(&mut self, context: &mut Context) {
+        if let Some(list) = self.children.iter().find_map(|v| v.downcast_ref::<PresetsList>()) {
+            self.page = list.page();
+        }
+        if let Some(editor) = &mut self.editor {
+            if let Some(input) = self.children.iter().find_map(|v| v.downcast_ref::<InputField>()) {
+                editor.name = input.value().to_owned();
+            }
+        }
+        self.children.clear();
         let dpi = CURRENT_DEVICE.dpi;
         let (width, height) = context.display.dims;
-        let small_height = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
-        let thickness = scale_by_dpi(THICKNESS_LARGE, dpi) as i32;
-        let border_radius = scale_by_dpi(BORDER_RADIUS_MEDIUM, dpi) as i32;
-
-        let (x_height, padding) = {
-            let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
-            (font.x_heights.0 as i32, font.em() as i32)
+        let row = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
+        let inset = scale_by_dpi(42.0, dpi) as i32;
+        let sliders = if CURRENT_DEVICE.has_natural_light() { 2 } else { 1 };
+        let w = (width as i32 - 2 * inset).min(8 * row);
+        let keyboard = self.editor.as_ref().map(|_| {
+            let mut kb = rect![
+                0,
+                height as i32 - (4 * row).min(height as i32 * 2 / 5),
+                width as i32,
+                height as i32
+            ];
+            Keyboard::new(&mut kb, false, context)
+        });
+        let presets = &context.settings.frontlight_presets;
+        let h = (sliders + 2 + i32::from(keyboard.is_some())) * row + inset / 2;
+        let x = (width as i32 - w) / 2;
+        let room = keyboard.as_ref().map_or(height as i32, |kb| kb.rect().min.y);
+        let y = ((room - h) / 2).max(0);
+        self.rect = rect![x, y, x + w, y + h];
+        let left = x + inset;
+        let right = x + w - inset;
+        let bounds = |n: i32| rect![left, y + n * row, right, y + (n + 1) * row];
+        let end = x + w - inset / 2;
+        let slot = |i| rect![end - i * row, y + 8, end - (i - 1) * row, y + row];
+        self.children.push(Box::new(
+            Label::new(
+                rect![left, y + 6, end - 3 * row, y + row],
+                "Quick settings".into(),
+                Align::Left(0),
+            )
+            .panel_title(),
+        ));
+        let bulb = if context.settings.frontlight {
+            "bulb"
+        } else {
+            "bulb-off"
         };
-
-        let window_width = width as i32 - 2 * padding;
-
-        let mut window_height = small_height * 3 + 2 * padding;
-
-        if CURRENT_DEVICE.has_natural_light() {
-            window_height += small_height;
-        }
-
-        if !presets.is_empty() {
-            window_height += small_height;
-        }
-
-        let dx = (width as i32 - window_width) / 2;
-        let dy = (height as i32 - window_height) / 3;
-
-        let rect = rect![dx, dy, dx + window_width, dy + window_height];
-
-        let corners = CornerSpec::Detailed {
-            north_west: 0,
-            north_east: border_radius - thickness,
-            south_east: 0,
-            south_west: 0,
+        let mode = if context.fb.inverted() { "moon" } else { "frontlight" };
+        self.children
+            .push(Box::new(Icon::new(bulb, slot(3), Event::Toggle(ViewId::Frontlight))));
+        self.children.push(Box::new(Icon::new(
+            mode,
+            slot(2),
+            Event::Select(EntryId::ToggleInverted),
+        )));
+        self.children.push(Box::new(Icon::new(
+            "close",
+            slot(1),
+            if self.editor.is_some() {
+                Event::Back
+            } else {
+                Event::Close(ViewId::Frontlight)
+            },
+        )));
+        let levels = if context.settings.frontlight {
+            context.frontlight.levels()
+        } else {
+            context.settings.frontlight_levels
         };
-
-        let close_icon = Icon::new("close",
-                                   rect![rect.max.x - small_height,
-                                         rect.min.y + thickness,
-                                         rect.max.x - thickness,
-                                         rect.min.y + small_height],
-                                   Event::Close(ViewId::Frontlight))
-                              .corners(Some(corners));
-
-        children.push(Box::new(close_icon) as Box<dyn View>);
-
-        let label = Label::new(rect![rect.min.x + small_height,
-                                     rect.min.y + thickness,
-                                     rect.max.x - small_height,
-                                     rect.min.y + small_height],
-                               "Frontlight".to_string(),
-                               Align::Center);
-
-        children.push(Box::new(label) as Box<dyn View>);
-
-        let mut button_y = rect.min.y + 2 * small_height;
-
-        if CURRENT_DEVICE.has_natural_light() {
-            let max_label_width = {
-                let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
-                ["Intensity", "Warmth"].iter().map(|t| font.plan(t, None, None).width)
-                                                           .max().unwrap() as i32
+        for (i, (name, id, value)) in [
+            ("Brightness", SliderId::LightIntensity, levels.intensity),
+            ("Warmth", SliderId::LightWarmth, levels.warmth),
+        ]
+        .into_iter()
+        .take(sliders as usize)
+        .enumerate()
+        {
+            let r = bounds(i as i32 + 1);
+            let split = left + 2 * row;
+            self.children.push(Box::new(Label::new(
+                rect![left, r.min.y, split, r.max.y],
+                name.into(),
+                Align::Left(0),
+            )));
+            self.children.push(Box::new(Slider::new(
+                rect![split, r.min.y, right, r.max.y],
+                id,
+                value,
+                0.0,
+                100.0,
+            )));
+        }
+        let r = bounds(sliders + 1);
+        let top = r.min.y + inset / 4 + 2;
+        let bottom = r.max.y + inset / 4;
+        if let (Some(editor), Some(keyboard)) = (&self.editor, keyboard) {
+            let placeholder = if editor.index.is_some() {
+                "Rename preset"
+            } else {
+                "Preset name"
             };
+            self.children.push(Box::new(
+                InputField::new(
+                    rect![left, top + inset / 4, right, bottom - inset / 4],
+                    ViewId::PresetName,
+                )
+                .placeholder(placeholder)
+                .text(&editor.name, context)
+                .focused(),
+            ));
+            let width = (w / 3 - inset).min(2 * row);
+            let action = |x, event, label: &str| {
+                Box::new(Button::new(
+                    rect![x, bottom + inset / 4, x + width, bottom + row - inset / 3],
+                    event,
+                    label.into(),
+                ))
+            };
+            self.children.push(action(left, Event::Back, "Cancel"));
+            if let Some(index) = editor.index {
+                self.children.push(action(
+                    x + (w - width) / 2,
+                    Event::Select(EntryId::RemovePreset(index)),
+                    "Delete",
+                ));
+            }
+            self.children
+                .push(action(right - width, Event::Select(EntryId::SavePreset), "Save"));
+            self.children.push(Box::new(keyboard));
+            return;
+        }
+        let add = rect![end - row, top, end, bottom];
+        let auto = presets.iter().skip(1).any(|p| {
+            if presets[0].lightsensor_level.is_some() {
+                p.lightsensor_level != presets[0].lightsensor_level
+            } else {
+                p.timestamp != presets[0].timestamp
+            }
+        });
+        if presets.is_empty() {
+            self.children.push(Box::new(Label::new(
+                rect![left, top, add.min.x, bottom],
+                "Presets".into(),
+                Align::Left(0),
+            )));
+        } else {
+            let mut start = left;
+            if auto {
+                self.children.push(Box::new(
+                    Label::new(
+                        rect![left, top, left + row + inset, bottom],
+                        "Auto".into(),
+                        Align::Center,
+                    )
+                    .event(Some(Event::Guess)),
+                ));
+                start += row + inset;
+            }
+            let mut list = PresetsList::new(rect![start, top, add.min.x, bottom]);
+            list.update(presets, self.page);
+            self.children.push(Box::new(list));
+        }
+        self.children.push(Box::new(Icon::new("add-preset", add, Event::Save)));
+    }
 
-            for (index, slider_id) in [SliderId::LightIntensity, SliderId::LightWarmth].iter().enumerate() {
-                let min_y = rect.min.y + (index + 1) as i32 * small_height;
-                let label = Label::new(rect![rect.min.x + padding,
-                                             min_y,
-                                             rect.min.x + 2 * padding + max_label_width,
-                                             min_y + small_height],
-                                       slider_id.label(),
-                                       Align::Right(padding / 2));
-                children.push(Box::new(label) as Box<dyn View>);
-
-                let value = if *slider_id == SliderId::LightIntensity {
-                    levels.intensity
+    fn finish_edit(&mut self, name: Option<&str>, rq: &mut RenderQueue, context: &mut Context) {
+        let Some(editor) = self.editor.take() else { return };
+        context.kb_rect = editor.previous_keyboard;
+        if let Some(name) = name {
+            let label = name.trim().to_owned();
+            if let Some(index) = editor.index {
+                context.settings.frontlight_presets[index].label = label;
+            } else {
+                let lightsensor_level = if CURRENT_DEVICE.has_lightsensor() {
+                    context.lightsensor.level().ok()
                 } else {
-                    levels.warmth
+                    None
                 };
-
-                let slider = Slider::new(rect![rect.min.x + max_label_width + 3 * padding,
-                                               min_y,
-                                               rect.max.x - padding,
-                                               min_y + small_height],
-                                         *slider_id,
-                                         value,
-                                         0.0,
-                                         100.0);
-                children.push(Box::new(slider) as Box<dyn View>);
+                let levels = if context.settings.frontlight {
+                    context.frontlight.levels()
+                } else {
+                    context.settings.frontlight_levels
+                };
+                context.settings.frontlight_presets.push(LightPreset {
+                    label,
+                    lightsensor_level,
+                    frontlight_levels: levels,
+                    ..Default::default()
+                });
+                self.page = usize::MAX;
             }
-
-            button_y += small_height;
-        } else {
-                let min_y = rect.min.y + small_height;
-                let slider = Slider::new(rect![rect.min.x + padding,
-                                               min_y,
-                                               rect.max.x - padding,
-                                               min_y + small_height],
-                                         SliderId::LightIntensity,
-                                         levels.intensity,
-                                         0.0,
-                                         100.0);
-                children.push(Box::new(slider) as Box<dyn View>);
         }
+        self.refresh(rq, context);
+    }
 
-        let max_label_width = {
-            let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
-            [LABEL_SAVE, LABEL_GUESS].iter().map(|t| font.plan(t, None, None).width)
-                                                         .max().unwrap() as i32
-        };
-
-        let button_height = 4 * x_height;
-
-        let button_save = Button::new(rect![rect.min.x + 3 * padding,
-                                            button_y + small_height - button_height,
-                                            rect.min.x + 5 * padding + max_label_width,
-                                            button_y + small_height],
-                                      Event::Save,
-                                      LABEL_SAVE.to_string());
-        children.push(Box::new(button_save) as Box<dyn View>);
-
-        let button_guess = Button::new(rect![rect.max.x - 5 * padding - max_label_width,
-                                             button_y + small_height - button_height,
-                                             rect.max.x - 3 * padding,
-                                             button_y + small_height],
-                                       Event::Guess,
-                                       LABEL_GUESS.to_string()).disabled(presets.len() < 2);
-        children.push(Box::new(button_guess) as Box<dyn View>);
-
-        if !presets.is_empty() {
-            let presets_rect = rect![rect.min.x + thickness + 4 * padding,
-                                     rect.max.y - small_height - 2 * padding,
-                                     rect.max.x - thickness - 4 * padding,
-                                     rect.max.y - thickness - 2 * padding];
-            let mut presets_list = PresetsList::new(presets_rect);
-            presets_list.update(presets, &mut RenderQueue::new(), fonts);
-            children.push(Box::new(presets_list) as Box<dyn View>);
+    pub fn refresh(&mut self, rq: &mut RenderQueue, context: &mut Context) {
+        let old = super::common::overlapping_rectangle(self);
+        self.layout(context);
+        if old != super::common::overlapping_rectangle(self) {
+            rq.add(RenderData::expose(old, UpdateMode::Gui));
         }
-
-        FrontlightWindow {
-            id,
-            rect,
-            children,
+        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+        if let Some(kb) = self.children.iter().find(|v| v.is::<Keyboard>()) {
+            rq.add(RenderData::new(kb.id(), *kb.rect(), UpdateMode::Gui));
         }
     }
 
-    fn toggle_presets(&mut self, enable: bool, rq: &mut RenderQueue, context: &mut Context) {
-        let dpi = CURRENT_DEVICE.dpi;
-        let small_height = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
-
-        if enable {
-            let thickness = scale_by_dpi(THICKNESS_LARGE, dpi) as i32;
-            let padding = {
-                let font = font_from_style(&mut context.fonts, &NORMAL_STYLE, dpi);
-                font.em() as i32
-            };
-            shift(self, pt!(0, -(small_height) / 2));
-            self.rect.max.y += small_height;
-            let presets_rect = rect![self.rect.min.x + thickness + 4 * padding,
-                                     self.rect.max.y - small_height - 2 * padding,
-                                     self.rect.max.x - thickness - 4 * padding,
-                                     self.rect.max.y - thickness - 2 * padding];
-            let mut presets_list = PresetsList::new(presets_rect);
-            presets_list.update(&context.settings.frontlight_presets, &mut RenderQueue::new(), &mut context.fonts);
-            self.children.push(Box::new(presets_list) as Box<dyn View>);
-            rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
-        } else {
-            self.children.pop();
-            rq.add(RenderData::expose(self.rect, UpdateMode::Gui));
-            shift(self, pt!(0, small_height / 2));
-            self.rect.max.y -= small_height;
-        }
-    }
-
-    fn set_frontlight_levels(&mut self, frontlight_levels: LightLevels, rq: &mut RenderQueue, context: &mut Context) {
-        let LightLevels { intensity, warmth } = frontlight_levels;
-        context.frontlight.set_intensity(intensity);
-        context.frontlight.set_warmth(warmth);
-        if CURRENT_DEVICE.has_natural_light() {
-            if let Some(slider_intensity) = self.child_mut(3).downcast_mut::<Slider>() {
-                slider_intensity.update(intensity, rq);
-            }
-            if let Some(slider_warmth) = self.child_mut(5).downcast_mut::<Slider>() {
-                slider_warmth.update(warmth, rq);
-            }
-        } else if let Some(slider_intensity) = self.child_mut(2).downcast_mut::<Slider>() {
-            slider_intensity.update(intensity, rq);
-        }
-    }
-
-    fn update_presets(&mut self, rq: &mut RenderQueue, context: &mut Context) {
-        let len = self.len();
-        if let Some(presets_list) = self.child_mut(len - 1).downcast_mut::<PresetsList>() {
-            presets_list.update(&context.settings.frontlight_presets, rq, &mut context.fonts);
-        }
+    fn apply_levels(&mut self, levels: LightLevels, rq: &mut RenderQueue, context: &mut Context) {
+        context.settings.frontlight_levels = levels;
+        context.set_frontlight(true);
+        self.refresh(rq, context);
     }
 }
 
 impl View for FrontlightWindow {
-    fn handle_event(&mut self, evt: &Event, hub: &Hub, _bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
+    fn handle_event(
+        &mut self,
+        evt: &Event,
+        hub: &Hub,
+        _bus: &mut Bus,
+        rq: &mut RenderQueue,
+        context: &mut Context,
+    ) -> bool {
         match *evt {
-            Event::Slider(SliderId::LightIntensity, value, _) => {
-                context.frontlight.set_intensity(value);
-                true
-            },
-            Event::Slider(SliderId::LightWarmth, value, _) => {
-                context.frontlight.set_warmth(value);
-                true
-            },
+            Event::Slider(id @ (SliderId::LightIntensity | SliderId::LightWarmth), value, _) => {
+                // Preserve the other slider and the active drag when waking the light.
+                let off = !context.settings.frontlight;
+                if off {
+                    context.set_frontlight(true);
+                }
+                if id == SliderId::LightIntensity {
+                    context.frontlight.set_intensity(value);
+                } else {
+                    context.frontlight.set_warmth(value);
+                }
+                context.settings.frontlight_levels = context.frontlight.levels();
+                if off {
+                    if let Some(icon) = self.children.iter_mut().find_map(|v| v.downcast_mut::<Icon>()) {
+                        icon.name = "bulb".into();
+                        rq.add(RenderData::new(icon.id(), *icon.rect(), UpdateMode::Gui));
+                    }
+                }
+            }
+            Event::Toggle(ViewId::Frontlight) => {
+                hub.send(Event::ToggleFrontlight).ok();
+            }
+            Event::ToggleFrontlight => {
+                self.refresh(rq, context);
+                return false;
+            }
+            Event::Select(EntryId::ToggleInverted) => {
+                hub.send(Event::Select(EntryId::ToggleInverted)).ok();
+            }
+            Event::Save | Event::TogglePresetMenu(..) if self.editor.is_none() => {
+                let index = if let Event::TogglePresetMenu(_, i) = *evt {
+                    Some(i)
+                } else {
+                    None
+                };
+                let name = index
+                    .map(|i| context.settings.frontlight_presets[i].label.clone())
+                    .unwrap_or_default();
+                self.editor = Some(Editor {
+                    index,
+                    name,
+                    previous_keyboard: context.kb_rect,
+                });
+                self.refresh(rq, context);
+            }
+            Event::Back if self.editor.is_some() => self.finish_edit(None, rq, context),
+            Event::Focus(_) | Event::Validate | Event::Show(ViewId::Keyboard) if self.editor.is_some() => (),
+            Event::Select(EntryId::SavePreset) => {
+                if let Some(name) = self
+                    .children
+                    .iter()
+                    .find_map(|v| v.downcast_ref::<InputField>().map(|f| f.value().to_owned()))
+                {
+                    self.finish_edit(Some(&name), rq, context);
+                }
+            }
+            Event::Submit(ViewId::PresetName, ref text) => self.finish_edit(Some(text), rq, context),
+            Event::Gesture(GestureEvent::Tap(center)) if self.editor.is_some() => {
+                if !self.rect.includes(center) && !context.kb_rect.includes(center) {
+                    self.finish_edit(None, rq, context);
+                }
+            }
             Event::Gesture(GestureEvent::Tap(center)) if !self.rect.includes(center) => {
                 hub.send(Event::Close(ViewId::Frontlight)).ok();
-                true
-            },
-            Event::Gesture(..) => true,
-            Event::Save => {
-                let lightsensor_level = if CURRENT_DEVICE.has_lightsensor() {
-                    context.lightsensor.level().ok()
-                } else {
-                    None
-                };
-                let light_preset = LightPreset {
-                    lightsensor_level,
-                    frontlight_levels: context.frontlight.levels(),
-                    .. Default::default()
-                };
-                context.settings.frontlight_presets.push(light_preset);
-                context.settings.frontlight_presets.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
-                if context.settings.frontlight_presets.len() == 1 {
-                    self.toggle_presets(true, rq, context);
-                } else {
-                    if context.settings.frontlight_presets.len() == 2 {
-                        let index = self.len() - 2;
-                        if let Some(button_guess) = self.child_mut(index).downcast_mut::<Button>() {
-                            button_guess.disabled = false;
-                            rq.add(RenderData::new(button_guess.id(), *button_guess.rect(), UpdateMode::Gui));
-                        }
-                    }
-                    self.update_presets(rq, context);
-                }
-                true
-            },
-            Event::Select(EntryId::RemovePreset(index)) => {
-                if index < context.settings.frontlight_presets.len() {
-                    context.settings.frontlight_presets.remove(index);
-                    if context.settings.frontlight_presets.is_empty() {
-                        self.toggle_presets(false, rq, context);
-                    } else {
-                        if context.settings.frontlight_presets.len() == 1 {
-                            let index = self.len() - 2;
-                            if let Some(button_guess) = self.child_mut(index).downcast_mut::<Button>() {
-                                button_guess.disabled = true;
-                                rq.add(RenderData::new(button_guess.id(), *button_guess.rect(), UpdateMode::Gui));
-                            }
-                        }
-                        self.update_presets(rq, context);
-                    }
-                }
-                true
-            },
+            }
+            Event::Gesture(..) | Event::Device(crate::input::DeviceEvent::Finger { .. }) => (),
+            Event::Select(EntryId::RemovePreset(index))
+                if self.editor.as_ref().and_then(|e| e.index) == Some(index) =>
+            {
+                context.settings.frontlight_presets.remove(index);
+                self.finish_edit(None, rq, context);
+            }
             Event::LoadPreset(index) => {
-                let frontlight_levels = context.settings.frontlight_presets[index].frontlight_levels;
-                self.set_frontlight_levels(frontlight_levels, rq, context);
-                true
-            },
+                if let Some(preset) = context.settings.frontlight_presets.get(index) {
+                    self.apply_levels(preset.frontlight_levels, rq, context);
+                }
+            }
             Event::Guess => {
-                let lightsensor_level = if CURRENT_DEVICE.has_lightsensor() {
+                let sensor = if CURRENT_DEVICE.has_lightsensor() {
                     context.lightsensor.level().ok()
                 } else {
                     None
                 };
-                if let Some(ref frontlight_levels) = guess_frontlight(lightsensor_level, &context.settings.frontlight_presets) {
-                    self.set_frontlight_levels(*frontlight_levels, rq, context);
+                if let Some(levels) = guess_frontlight(sensor, &context.settings.frontlight_presets) {
+                    self.apply_levels(levels, rq, context);
                 }
-                true
-            },
-            _ => false,
+            }
+            _ => return false,
         }
+        true
     }
 
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, _fonts: &mut Fonts) {
@@ -317,115 +370,26 @@ impl View for FrontlightWindow {
         let border_radius = scale_by_dpi(BORDER_RADIUS_MEDIUM, dpi) as i32;
         let border_thickness = scale_by_dpi(THICKNESS_LARGE, dpi) as u16;
 
-        fb.draw_rounded_rectangle_with_border(&self.rect,
-                                              &CornerSpec::Uniform(border_radius),
-                                              &BorderSpec { thickness: border_thickness,
-                                                            color: BLACK },
-                                              &WHITE);
+        fb.draw_rounded_rectangle_with_border(
+            &self.rect,
+            &CornerSpec::Uniform(border_radius),
+            &BorderSpec {
+                thickness: border_thickness,
+                color: BLACK,
+            },
+            &WHITE,
+        );
+        let row = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
+        let inset = scale_by_dpi(42.0, dpi) as i32;
+        let y = self.rect.max.y - (1 + i32::from(self.editor.is_some())) * row - inset / 4;
+        fb.draw_rectangle(
+            &rect![self.rect.min.x + inset, y, self.rect.max.x - inset, y + 2],
+            crate::color::GRAY11,
+        );
     }
 
-    fn resize(&mut self, _rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        let dpi = CURRENT_DEVICE.dpi;
-        let (width, height) = context.display.dims;
-        let small_height = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
-        let thickness = scale_by_dpi(THICKNESS_LARGE, dpi) as i32;
-
-        let (x_height, padding) = {
-            let font = font_from_style(&mut context.fonts, &NORMAL_STYLE, dpi);
-            (font.x_heights.0 as i32, font.em() as i32)
-        };
-
-        let window_width = width as i32 - 2 * padding;
-
-        let mut window_height = small_height * 3 + 2 * padding;
-
-        if CURRENT_DEVICE.has_natural_light() {
-            window_height += small_height;
-        }
-
-        if !context.settings.frontlight_presets.is_empty() {
-            window_height += small_height;
-        }
-
-        let dx = (width as i32 - window_width) / 2;
-        let dy = (height as i32 - window_height) / 3;
-
-        let rect = rect![dx, dy, dx + window_width, dy + window_height];
-
-        self.children[0].resize(rect![rect.max.x - small_height,
-                                      rect.min.y + thickness,
-                                      rect.max.x - thickness,
-                                      rect.min.y + small_height],
-                                hub, rq, context);
-        self.children[1].resize(rect![rect.min.x + small_height,
-                                      rect.min.y + thickness,
-                                      rect.max.x - small_height,
-                                      rect.min.y + small_height],
-                                hub, rq, context);
-
-        let mut button_y = rect.min.y + 2 * small_height;
-        let mut index = 2;
-
-        if CURRENT_DEVICE.has_natural_light() {
-            let max_label_width = {
-                let font = font_from_style(&mut context.fonts, &NORMAL_STYLE, dpi);
-                ["Intensity", "Warmth"].iter().map(|t| font.plan(t, None, None).width)
-                                                           .max().unwrap() as i32
-            };
-            for i in 0..2usize {
-                let min_y = rect.min.y + (i + 1) as i32 * small_height;
-                self.children[index].resize(rect![rect.min.x + padding,
-                                                  min_y,
-                                                  rect.min.x + 2 * padding + max_label_width,
-                                                  min_y + small_height],
-                                            hub, rq, context);
-                self.children[index+1].resize(rect![rect.min.x + max_label_width + 3 * padding,
-                                                    min_y,
-                                                    rect.max.x - padding,
-                                                    min_y + small_height],
-                                              hub, rq, context);
-                index += 2;
-            }
-            button_y += small_height;
-        } else {
-            let min_y = rect.min.y + small_height;
-            self.children[2].resize(rect![rect.min.x + padding,
-                                          min_y,
-                                          rect.max.x - padding,
-                                          min_y + small_height],
-                                    hub, rq, context);
-            index += 1;
-        }
-
-        let max_label_width = {
-            let font = font_from_style(&mut context.fonts, &NORMAL_STYLE, dpi);
-            [LABEL_SAVE, LABEL_GUESS].iter().map(|t| font.plan(t, None, None).width)
-                                                         .max().unwrap() as i32
-        };
-
-        let button_height = 4 * x_height;
-
-        self.children[index].resize(rect![rect.min.x + 3 * padding,
-                                          button_y + small_height - button_height,
-                                          rect.min.x + 5 * padding + max_label_width,
-                                          button_y + small_height],
-                                    hub, rq, context);
-        index += 1;
-
-        self.children[index].resize(rect![rect.max.x - 5 * padding - max_label_width,
-                                          button_y + small_height - button_height,
-                                          rect.max.x - 3 * padding,
-                                          button_y + small_height],
-                                    hub, rq, context);
-        index += 1;
-
-        if !context.settings.frontlight_presets.is_empty() {
-            let presets_rect = rect![rect.min.x + thickness + 4 * padding,
-                                     rect.max.y - small_height - 2 * padding,
-                                     rect.max.x - thickness - 4 * padding,
-                                     rect.max.y - thickness - 2 * padding];
-            self.children[index].resize(presets_rect, hub, rq, context);
-        }
+    fn resize(&mut self, _rect: Rectangle, _hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
+        self.refresh(rq, context);
     }
 
     fn is_background(&self) -> bool {

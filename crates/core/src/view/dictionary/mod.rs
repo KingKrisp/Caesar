@@ -97,25 +97,25 @@ impl Dictionary {
         let (small_thickness, big_thickness) = halves(thickness);
 
         let top_bar = TopBar::new(rect![rect.min.x, rect.min.y,
-                                        rect.max.x, rect.min.y + small_height - small_thickness],
+                                        rect.max.x, rect.min.y + 2 * small_height - small_thickness],
                                   Event::Back,
                                   "Dictionary".to_string(),
                                   context);
         children.push(Box::new(top_bar) as Box<dyn View>);
 
-        let separator = Filler::new(rect![rect.min.x, rect.min.y + small_height - small_thickness,
-                                          rect.max.x, rect.min.y + small_height + big_thickness],
+        let separator = Filler::new(rect![rect.min.x, rect.min.y + 2 * small_height - small_thickness,
+                                          rect.max.x, rect.min.y + 2 * small_height + big_thickness],
                                     BLACK);
         children.push(Box::new(separator) as Box<dyn View>);
 
-        let search_bar = SearchBar::new(rect![rect.min.x, rect.min.y + small_height + big_thickness,
-                                              rect.max.x, rect.min.y + 2 * small_height - small_thickness],
+        let search_bar = SearchBar::new(rect![rect.min.x, rect.min.y + 2 * small_height + big_thickness,
+                                              rect.max.x, rect.min.y + 3 * small_height - small_thickness],
                                         ViewId::DictionarySearchInput,
                                         "", query, context);
         children.push(Box::new(search_bar) as Box<dyn View>);
 
-        let separator = Filler::new(rect![rect.min.x, rect.min.y + 2 * small_height - small_thickness,
-                                          rect.max.x, rect.min.y + 2 * small_height + big_thickness],
+        let separator = Filler::new(rect![rect.min.x, rect.min.y + 3 * small_height - small_thickness,
+                                          rect.max.x, rect.min.y + 3 * small_height + big_thickness],
                                     BLACK);
         children.push(Box::new(separator) as Box<dyn View>);
 
@@ -133,7 +133,7 @@ impl Dictionary {
             }
         };
 
-        let image_rect = rect![rect.min.x, rect.min.y + 2 * small_height + big_thickness,
+        let image_rect = rect![rect.min.x, rect.min.y + 3 * small_height + big_thickness,
                                rect.max.x, rect.max.y - small_height - small_thickness];
 
         let image = Image::new(image_rect, Pixmap::new(1, 1, 1));
@@ -374,7 +374,7 @@ impl Dictionary {
         let small_height = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
         let thickness = scale_by_dpi(THICKNESS_MEDIUM, dpi) as i32;
         let (_, big_thickness) = halves(thickness);
-        let offset = pt!(self.rect.min.x, self.rect.min.y + 2 * small_height + big_thickness);
+        let offset = pt!(self.rect.min.x, self.rect.min.y + 3 * small_height + big_thickness);
 
         if let Some((words, _)) = self.doc.words(Location::Exact(self.location)) {
             for word in words {
@@ -393,7 +393,7 @@ impl Dictionary {
         let small_height = scale_by_dpi(SMALL_BAR_HEIGHT, dpi) as i32;
         let thickness = scale_by_dpi(THICKNESS_MEDIUM, dpi) as i32;
         let (_, big_thickness) = halves(thickness);
-        let offset = pt!(self.rect.min.x, self.rect.min.y + 2 * small_height + big_thickness);
+        let offset = pt!(self.rect.min.x, self.rect.min.y + 3 * small_height + big_thickness);
 
         if let Some((links, _)) = self.doc.links(Location::Exact(self.location)) {
             for link in links {
@@ -578,22 +578,22 @@ impl View for Dictionary {
         let (small_thickness, big_thickness) = halves(thickness);
 
         self.children[0].resize(rect![rect.min.x, rect.min.y,
-                                      rect.max.x, rect.min.y + small_height - small_thickness],
-                                hub, rq, context);
-
-        self.children[1].resize(rect![rect.min.x, rect.min.y + small_height - small_thickness,
-                                      rect.max.x, rect.min.y + small_height + big_thickness],
-                                hub, rq, context);
-
-        self.children[2].resize(rect![rect.min.x, rect.min.y + small_height + big_thickness,
                                       rect.max.x, rect.min.y + 2 * small_height - small_thickness],
                                 hub, rq, context);
 
-        self.children[3].resize(rect![rect.min.x, rect.min.y + 2 * small_height - small_thickness,
+        self.children[1].resize(rect![rect.min.x, rect.min.y + 2 * small_height - small_thickness,
                                       rect.max.x, rect.min.y + 2 * small_height + big_thickness],
                                 hub, rq, context);
 
-        let image_rect = rect![rect.min.x, rect.min.y + 2 * small_height + big_thickness,
+        self.children[2].resize(rect![rect.min.x, rect.min.y + 2 * small_height + big_thickness,
+                                      rect.max.x, rect.min.y + 3 * small_height - small_thickness],
+                                hub, rq, context);
+
+        self.children[3].resize(rect![rect.min.x, rect.min.y + 3 * small_height - small_thickness,
+                                      rect.max.x, rect.min.y + 3 * small_height + big_thickness],
+                                hub, rq, context);
+
+        let image_rect = rect![rect.min.x, rect.min.y + 3 * small_height + big_thickness,
                                rect.max.x, rect.max.y - small_height - small_thickness];
         self.doc.layout(image_rect.width(), image_rect.height(), context.settings.dictionary.font_size, dpi);
         if let Some(image) = self.children[4].downcast_mut::<Image>() {

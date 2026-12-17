@@ -50,8 +50,14 @@ pub struct Context {
 
 impl Context {
     pub fn new(fb: Box<dyn Framebuffer>, rtc: Option<Rtc>, library: Library,
-               settings: Settings, fonts: Fonts, battery: Box<dyn Battery>,
+               mut settings: Settings, mut fonts: Fonts, battery: Box<dyn Battery>,
                frontlight: Box<dyn Frontlight>, lightsensor: Box<dyn LightSensor>) -> Context {
+        if settings.system_font != "Noto Sans" {
+            match crate::font::FontFamily::interface(&settings.system_font, &settings.reader.font_path) {
+                Ok(family) => fonts.system = family,
+                Err(_) => settings.system_font = "Noto Sans".into(),
+            }
+        }
         let dims = fb.dims();
         let rotation = CURRENT_DEVICE.transformed_rotation(fb.rotation());
         let rng = Xoroshiro128Plus::seed_from_u64(Local::now().timestamp_subsec_nanos() as u64);
