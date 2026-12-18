@@ -280,7 +280,11 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
         }
         snapshot(&calc, &mut context, &format!("calculator-{}", width));
         use plato_core::settings::IntermKind;
-        for (kind, name) in [(IntermKind::Suspend, "sleep"), (IntermKind::PowerOff, "off")] {
+        for (kind, name) in [
+            (IntermKind::Suspend, "sleep"),
+            (IntermKind::PowerOff, "off"),
+            (IntermKind::Share, "shared"),
+        ] {
             let screen = view::intermission::Intermission::new(rect, kind, &context);
             snapshot(&screen, &mut context, &format!("{name}-{width}"));
         }

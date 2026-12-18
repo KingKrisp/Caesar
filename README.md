@@ -11,7 +11,9 @@ An offline fork of [Plato](https://github.com/baskerville/plato) for Kobo e-read
 - Sort by **Date Opened** to keep recent books at the top. Series and book numbers appear beside the author.
 - Tap the center of a book to change its layout, search or jump to a page.
 - Customize taps, holds, swipes and shortcuts in **Settings → Controls**.
-- Check estimated battery time in **System info**. Dark bars show used storage and RAM.
+- Set the Kobo clock in **Settings → System → Set time**. Enter four digits in 24-hour time.
+- **System info** shows battery time from the hardware gauge or measured drain. Without a gauge, Caesar needs at least five minutes and a two-point drop in charge. Dark bars show used storage and RAM.
+- The default sleep, power-off and USB sharing screens use matching icons and typography.
 - Edit frontlight presets, typography and touch zones on the reader.
 - Write Markdown notes, manage screenshots and use a scientific calculator.
 - Read offline with no Wi-Fi controls, background fetchers or external link queue.

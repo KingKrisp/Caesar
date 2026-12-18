@@ -82,9 +82,22 @@ impl View for Intermission {
                 fb.draw_disk(c, 3 * unit, paper);
                 let r = 3 * unit / 2;
                 if self.share {
-                    fb.draw_disk(pt!(c.x-unit,c.y), unit/2, ink);
-                    fb.draw_disk(pt!(c.x+unit,c.y), unit/2, ink);
-                    fb.draw_segment(pt!(c.x-unit,c.y), pt!(c.x+unit,c.y), 3., 3., ink);
+                    // USB trident, scaled with the sleep and power symbols.
+                    let point = |x: i32, y: i32| pt!(c.x + x * unit / 10, c.y + y * unit / 10);
+                    let stroke = unit as f32 / 8.;
+                    for (start, end) in [
+                        (point(0, 14), point(0, -11)),
+                        (point(0, 8), point(-10, 1)),
+                        (point(-10, 1), point(-10, -5)),
+                        (point(0, 3), point(10, -4)),
+                        (point(10, -4), point(10, -9)),
+                    ] {
+                        fb.draw_segment(start, end, stroke, stroke, ink);
+                    }
+                    fb.draw_triangle(&[point(0, -18), point(5, -10), point(-5, -10)], ink);
+                    fb.draw_disk(point(0, 14), 4 * unit / 10, ink);
+                    fb.draw_disk(point(-10, -5), unit / 3, ink);
+                    fb.draw_rectangle(&rect![point(7, -12), point(13, -6)], ink);
                 } else if self.halt {
                     fb.draw_disk(c, r, ink);
                     fb.draw_disk(c, r - unit / 3, paper);
