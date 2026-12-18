@@ -8,6 +8,8 @@ use crate::framebuffer::{Framebuffer, UpdateMode};
 use super::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData, ViewId};
 use crate::context::Context;
 
+enum Presentation { Standard, Library, Reader }
+
 pub struct PageLabel {
     id: Id,
     rect: Rectangle,
@@ -15,6 +17,7 @@ pub struct PageLabel {
     current_page: usize,
     pages_count: usize,
     synthetic: bool,
+    presentation: Presentation,
 }
 
 impl PageLabel {
@@ -26,7 +29,18 @@ impl PageLabel {
             current_page,
             pages_count,
             synthetic,
+            presentation: Presentation::Standard,
         }
+    }
+
+    pub fn library(mut self) -> Self {
+        self.presentation = Presentation::Library;
+        self
+    }
+
+    pub fn reader(mut self) -> Self {
+        self.presentation = Presentation::Reader;
+        self
     }
 
     pub fn update(&mut self, current_page: usize, pages_count: usize, rq: &mut RenderQueue) {
@@ -47,6 +61,9 @@ impl PageLabel {
     pub fn text(&self, size: u8) -> String {
         if self.pages_count == 0 {
             return "No pages".to_string();
+        }
+        if matches!(self.presentation, Presentation::Library) {
+            return format!("{} of {}", self.current_page + 1, self.pages_count);
         }
         let (current_page, pages_count, precision) = if self.synthetic {
             (self.current_page as f64 / BYTES_PER_PAGE,
@@ -81,6 +98,15 @@ impl View for PageLabel {
     }
 
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
+        if matches!(self.presentation, Presentation::Reader) {
+            let (at, total) = if self.synthetic {
+                (self.current_page as f64 / BYTES_PER_PAGE, self.pages_count as f64 / BYTES_PER_PAGE)
+            } else { ((self.current_page+1) as f64, self.pages_count as f64) };
+            let value = if self.synthetic { format!("{at:.1} of {total:.1}") }
+                        else { format!("{at:.0} of {total:.0}") };
+            super::surface::tile(fb, fonts, self.rect, "Go to page", &value, false);
+            return;
+        }
         let dpi = CURRENT_DEVICE.dpi;
         let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
         let padding = font.em() as i32 / 2;

@@ -51,7 +51,7 @@ impl BottomBar {
         let title = chapter.map(|(c, _)| c.title.clone())
                            .unwrap_or_default();
         let progress = chapter.map(|(_, p)| p)
-                              .unwrap_or_default();
+            .unwrap_or_else(|| current_page as f32 / pages_count.max(1) as f32);
         let chapter_label = ChapterLabel::new(chapter_rect,
                                               title,
                                               progress);
@@ -61,7 +61,7 @@ impl BottomBar {
                                               pt!(rect.max.x - side, rect.max.y)],
                                         current_page,
                                         pages_count,
-                                        synthetic);
+                                        synthetic).reader();
         children.push(Box::new(page_label) as Box<dyn View>);
 
         let next_rect = rect![rect.max - side, rect.max];

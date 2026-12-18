@@ -155,7 +155,7 @@ impl View for MenuEntry {
 
         let (icon_name, x_offset) = match self.kind {
             EntryKind::CheckBox(_, _, value) if value => ("check_mark", 0),
-            EntryKind::RadioButton(_, _, value) if value => ("bullet", 0),
+            EntryKind::RadioButton(_, _, value) if value => ("check_mark-small", 0),
             EntryKind::Message(_, Some(ref name)) => (name.as_str(), 0),
             EntryKind::SubMenu(..) => ("angle-right-small", self.rect.width() as i32 - padding / 2),
             EntryKind::More(..) => (Icon::navigation_name(CycleDir::Next), self.rect.width() as i32 - padding / 2),

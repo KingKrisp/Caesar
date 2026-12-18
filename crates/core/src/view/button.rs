@@ -95,6 +95,35 @@ impl Button {
             fb.draw_blended_pixmap(icon, p, ink);
             right = p.x - gap;
         }
+        if let Event::Select(super::EntryId::SettingsSection(section)) = self.event {
+            let (icon, detail) = match section {
+                0 => ("frontlight", "System font, orientation and refresh"),
+                1 => ("moon", "Sleep, cover and power off"),
+                2 => ("book-open", "Book fonts, spacing and margins"),
+                3 => ("books", "Covers, folders and scanning"),
+                4 => ("sliders", "Shortcuts, gestures and touch zones"),
+                _ => ("gear", "Date, time, keyboard and USB"),
+            };
+            let side = r.height() as i32 * 3 / 5;
+            let y = r.center().y;
+            let tile = rect![left,y-side/2,left+side,y+side/2];
+            fb.draw_rounded_rectangle(&tile,&CornerSpec::Uniform(side/4),ink);
+            let glyph = &super::icon::ICONS_PIXMAPS[icon];
+            fb.draw_blended_pixmap(glyph,pt!(tile.center().x-glyph.width as i32/2,y-glyph.height as i32/2),
+                if highlighted {BLACK} else {WHITE});
+            let x = tile.max.x + gap*3/2;
+            let mut title = crate::font::MD_KIND;
+            title.size = 570;
+            let mut caption = NORMAL_STYLE;
+            caption.size = 420;
+            for (style, text, cy, color) in [(title,self.text.as_str(),y-side/5,ink),
+                (caption,detail,y+side/4,if highlighted {WHITE} else {GRAY04})] {
+                let f = font_from_style(fonts,&style,dpi);
+                let plan = f.plan(text,Some((right-x).max(1)),None);
+                f.render(fb,color,&plan,pt!(x,cy+f.x_heights.1 as i32/2));
+            }
+            return;
+        }
         let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
         let y = r.max.y - (r.height() as i32 - font.x_heights.0 as i32)/2;
         if let Some(value) = &self.value {

@@ -52,6 +52,7 @@ impl Context {
     pub fn new(fb: Box<dyn Framebuffer>, rtc: Option<Rtc>, library: Library,
                mut settings: Settings, mut fonts: Fonts, battery: Box<dyn Battery>,
                frontlight: Box<dyn Frontlight>, lightsensor: Box<dyn LightSensor>) -> Context {
+        settings.migrate_interface();
         if settings.system_font != "Noto Sans" {
             match crate::font::FontFamily::interface(&settings.system_font, &settings.reader.font_path) {
                 Ok(family) => fonts.system = family,

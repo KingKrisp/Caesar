@@ -17,6 +17,7 @@ pub mod label;
 pub mod button;
 pub mod rounded_button;
 pub mod slider;
+mod surface;
 pub mod input_field;
 pub mod page_label;
 pub mod named_input;
@@ -300,6 +301,7 @@ pub fn wait_for_all(updating: &mut Vec<UpdateData>, context: &mut Context) {
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    BookNumber(Option<f32>),
     SimulatorInput(String),
     Device(DeviceEvent),
     Gesture(GestureEvent),
@@ -569,7 +571,6 @@ pub enum EntryId {
     SetFontSize(i32),
     SetTextAlign(TextAlign),
     SetMarginWidth(i32),
-    SetLineHeight(i32),
     SetContrastExponent(i32),
     SetContrastGray(i32),
     SetRotationLock(Option<RotationLock>),

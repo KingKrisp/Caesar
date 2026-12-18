@@ -48,7 +48,7 @@ impl BottomBar {
 
         let [library, center, page] = Self::slots(rect);
         children.push(Box::new(LibraryLabel::new(library, name, count, filter)));
-        children.push(Box::new(PageLabel::new(page, current_page, pages_count, false)));
+        children.push(Box::new(PageLabel::new(page, current_page, pages_count, false).library()));
         let sort_label = Label::new(center, sort, Align::Center)
             .event(Some(Event::ToggleNear(ViewId::TitleMenu, center)));
         children.push(Box::new(sort_label));

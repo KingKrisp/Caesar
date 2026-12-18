@@ -101,7 +101,7 @@ impl View for Slider {
         let button_diameter = scale_by_dpi(BUTTON_DIAMETER, dpi) as i32;
         let border_thickness = scale_by_dpi(THICKNESS_SMALL, dpi) as u16;
 
-        let progress = (self.value - self.min_value) / (self.max_value - self.min_value);
+        let progress = ((self.value - self.min_value) / (self.max_value - self.min_value)).clamp(0., 1.);
         let (small_radius, big_radius) = halves(button_diameter);
         let x_offset = self.rect.min.x + small_radius +
                        ((self.rect.width() as f32 - button_diameter as f32) * progress) as i32;
@@ -131,7 +131,18 @@ impl View for Slider {
                                                             color: BLACK },
                                               &fill_color);
 
-        let font = font_from_style(fonts, &SLIDER_VALUE, dpi);
+        let mut style = SLIDER_VALUE;
+        if matches!(self.slider_id, SliderId::FontSize) {
+            style = crate::font::MD_KIND;
+            style.size = 430;
+            let f = font_from_style(fonts, &style, dpi);
+            let value = format!("{:.1} pt", self.value);
+            let plan = f.plan(&value, Some(self.rect.width() as i32), None);
+            let center = self.rect.center();
+            f.render(fb, BLACK, &plan, pt!(center.x-plan.width/2,center.y-big_radius-6));
+            return;
+        }
+        let font = font_from_style(fonts, &style, dpi);
         let label = match self.slider_id {
             SliderId::LightIntensity | SliderId::LightWarmth => format!("{:.0}%", self.value),
             _ => format!("{:.1}", self.value),

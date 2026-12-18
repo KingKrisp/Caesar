@@ -2,14 +2,15 @@
 
 An offline fork of [Plato](https://github.com/baskerville/plato) for Kobo e-readers, developed on the Clara HD.
 
-| Library | Display | Refresh interval |
+| Library | Reading controls | Settings |
 | :---: | :---: | :---: |
-| ![Library with Continue reading](artworks/caesar-library.png) | ![Display settings](artworks/caesar-settings.png) | ![Numeric keypad](artworks/caesar-refresh.png) |
+| ![Library with Continue reading](artworks/caesar-library.png) | ![In-book controls](artworks/caesar-reader.png) | ![Settings](artworks/caesar-settings.png) |
 
 ## Changes from Plato
 
 - Resume your last unfinished book without changing the library sort order.
-- Assign actions to taps, holds, swipes and drawn gestures.
+- Tap the center of a book to change its layout, search or jump to a page.
+- Customize taps, holds, swipes and shortcuts in **Settings → Controls**.
 - Edit frontlight presets, typography and touch zones on the reader.
 - Write Markdown notes, manage screenshots and use a scientific calculator.
 - Read offline with no Wi-Fi controls, background fetchers or external link queue.
@@ -31,3 +32,5 @@ The original installation was tested on a Clara HD (376) running firmware 4.8.10
 [Build](doc/BUILD.md) · [Plato guide](doc/GUIDE.md) · [Manual](doc/MANUAL.md) · [AGPL v3](LICENSE-AGPLv3)
 
 Based on the work of [baskerville and Plato contributors](https://github.com/baskerville/plato). [Support the original author](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=KNAR2VKYRYUV6)
+
+The interface uses [Nunito](crates/core/src/font/nunito/OFL.txt). Change it under **Settings → Display → System font**. Book fonts are set separately under **Reading**.

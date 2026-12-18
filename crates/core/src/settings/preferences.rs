@@ -27,11 +27,11 @@ impl Preference {
             TimeFormat => "Time format", DateFormat => "Date format", Keyboard => "Keyboard layout",
             SystemFont => "System font", FontFamily => "Reading font", FontSize => "Font size", Margin => "Side margins",
             LineHeight => "Line spacing", Alignment => "Text alignment", IgnoreCss => "Override book styles",
-            Continuous => "Continuous PDF paging", Adaptive => "Adaptive refresh", Refresh => "Screen refresh", RefreshInverted => "Refresh in dark mode",
+            Continuous => "Continuous PDF paging", Adaptive => "Adaptive refresh", Refresh => "Refresh interval", RefreshInverted => "Dark mode interval",
             Thumbnails => "Book covers", FirstColumn => "Book labels", SecondColumn => "Book details",
             StartupImport => "Scan for books at startup", UsbImport => "Scan after USB disconnects", AddressBar => "Folder path",
             NavigationBar => "Folder navigation", StripWidth => "Edge touch area",
-            CornerWidth => "Corner touch area", Bind(binding) => binding.label(), ResetBindings => "Reset gestures and shortcuts",
+            CornerWidth => "Corner touch area", Bind(binding) => binding.label(), ResetBindings => "Reset controls",
         }
     }
 
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn settings_and_bindings_survive_immediate_save_and_reload() {
         let mut settings = Settings::default();
-        assert_eq!(settings.system_font, "Noto Sans");
+        assert_eq!(settings.system_font, "Nunito");
         let reading_font = settings.reader.font_family.clone();
         apply(&mut settings, Preference::SystemFont, &Value::Text("Noto Serif".into())).unwrap();
         apply(&mut settings, Preference::SleepCover, &Value::Bool(false)).unwrap();

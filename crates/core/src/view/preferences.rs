@@ -1,5 +1,6 @@
 mod system_info;
 mod number;
+pub(super) use number::BookPad;
 use std::path::Path;
 use crate::color::WHITE;
 use crate::context::Context;
@@ -19,7 +20,7 @@ use super::notification::Notification;
 use super::top_bar::TopBar;
 use super::common::{add_pagination, toggle_main_menu, toggle_battery_menu, toggle_clock_menu};
 
-const SECTIONS: &[&str] = &["Display", "Power", "Reading", "Library", "Reading controls", "Shortcuts", "System"];
+const SECTIONS: &[&str] = &["Display", "Power", "Reading", "Library", "Controls", "System"];
 
 use Binding::*;
 const CONTROL_GROUPS: &[(&str, &[Binding])] = &[
@@ -27,17 +28,18 @@ const CONTROL_GROUPS: &[(&str, &[Binding])] = &[
                TapSouthWest, TapSouth, TapSouthEast]),
     ("Swipes", &[SwipeWest, SwipeEast, SwipeNorth, SwipeSouth, SlantedNorthWest,
                  SlantedNorthEast, SlantedSouthWest, SlantedSouthEast]),
-    ("Hold text", &[HoldShort, HoldLong]),
+    ("Text selection", &[HoldShort, HoldLong]),
     ("Drawn gestures", &[ArrowWest, ArrowEast, ArrowNorth, ArrowSouth, CornerNorthWest,
                          CornerNorthEast, CornerSouthWest, CornerSouthEast, Cross, Diamond]),
-    ("Two-finger swipes & arrows", &[MultiSwipeWest, MultiSwipeEast, MultiSwipeNorth, MultiSwipeSouth,
+    ("Two-finger swipes and arrows", &[MultiSwipeWest, MultiSwipeEast, MultiSwipeNorth, MultiSwipeSouth,
                                       MultiArrowWest, MultiArrowEast, MultiArrowNorth, MultiArrowSouth]),
-    ("Two-finger corners & rotation", &[MultiCornerNorthWest, MultiCornerNorthEast,
+    ("Two-finger corners and rotation", &[MultiCornerNorthWest, MultiCornerNorthEast,
                                           MultiCornerSouthWest, MultiCornerSouthEast, Rotate]),
     ("Pinch and spread", &[PinchHorizontal, PinchVertical, PinchDiagonal, SpreadHorizontal,
                            SpreadVertical, SpreadDiagonal]),
     ("Page buttons", &[Backward, Forward, HoldBackward, HoldForward]),
     ("Touch zones", &[]),
+    ("Shortcuts", &[GlobalRefresh, GlobalScreenshot, GlobalLight]),
 ];
 
 const ACTION_GROUPS: &[(&str, &[Action])] = &[
@@ -114,15 +116,16 @@ impl Preferences {
         match self.section {
             Some(0) => vec![SystemFont, Rotation, Refresh, RefreshInverted, Adaptive],
             Some(1) => vec![Sleep, SleepCover, PowerOff],
-            Some(6) => vec![TimeFormat, DateFormat, Keyboard, AutoShare],
+            Some(5) => vec![TimeFormat, DateFormat, Keyboard, AutoShare],
             Some(2) => vec![FontFamily, FontSize, Margin, LineHeight, Alignment, IgnoreCss, Continuous],
             Some(3) => vec![Thumbnails, FirstColumn, SecondColumn, StartupImport, UsbImport, AddressBar, NavigationBar],
             Some(4) => match self.group {
                 Some(i) if CONTROL_GROUPS[i].1.is_empty() => vec![StripWidth, CornerWidth],
-                Some(i) => CONTROL_GROUPS[i].1.iter().copied().map(Bind).collect(),
+                Some(i) => CONTROL_GROUPS[i].1.iter().copied()
+                    .filter(|b| *b != GlobalLight || !matches!(CURRENT_DEVICE.model, crate::device::Model::ClaraHD))
+                    .map(Bind).collect(),
                 None => vec![ResetBindings],
             },
-            Some(5) => Binding::ALL.iter().filter(|b| b.is_global()).map(|b| Bind(*b)).collect(),
             _ => Vec::new(),
         }
     }
@@ -141,7 +144,7 @@ impl Preferences {
             Keyboard => context.keyboard_layouts.keys().map(|v| (v.clone(), Value::Text(v.clone()))).collect(),
             SystemFont => {
                 let mut names = crate::font::family_names(&context.settings.reader.font_path).unwrap_or_default();
-                names.extend(["Noto Serif", "Noto Sans", "Libertinus Serif"].map(String::from));
+                names.extend(["Nunito", "Noto Serif", "Noto Sans", "Libertinus Serif"].map(String::from));
                 names.into_iter().map(|name| (name.clone(), Value::Text(name))).collect()
             },
             FontFamily => {
@@ -198,14 +201,18 @@ impl Preferences {
             return rows;
         }
         if self.section.is_none() {
-            return SECTIONS.iter().enumerate()
-                .map(|(i, name)| Row::select(*name, EntryId::SettingsSection(i as u8))).collect();
+            // Most-used reading options first, device settings last.
+            return [2, 4, 0, 3, 1, 5].into_iter().map(|i| {
+                Row::select(SECTIONS[i], EntryId::SettingsSection(i as u8))
+            }).collect();
         }
         let mut rows = Vec::new();
         if self.section == Some(4) && self.group.is_none() {
-            rows.extend(CONTROL_GROUPS.iter().enumerate()
-                .filter(|(_, (_, bindings))| !bindings.contains(&Backward) || CURRENT_DEVICE.has_page_turn_buttons())
-                .map(|(i, (name, _))| Row::select(*name, EntryId::SettingsGroup(i))));
+            for i in [9, 8, 0, 1, 2, 3, 4, 5, 6, 7] {
+                let (name, bindings) = CONTROL_GROUPS[i];
+                if bindings.contains(&Backward) && !CURRENT_DEVICE.has_page_turn_buttons() { continue; }
+                rows.push(Row::select(name, EntryId::SettingsGroup(i)));
+            }
         }
         rows.extend(self.items().into_iter().enumerate().map(|(index, preference)| {
             let mut row = Row::select(preference.label(), EntryId::SettingsChoose(index));
@@ -256,12 +263,13 @@ impl Preferences {
         let mut y = rect.min.y + 2 * bar;
         if let Some(range) = self.choice.and_then(number::range) {
             self.pages = 1;
-            self.keypad(range, y, bar);
+            self.editor.keypad(range, rect, y, bar, &mut self.children);
             rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
             return;
         }
         let rows = if self.info { system_info::rows(context) } else { self.rows(context) };
         let available = rect.max.y - y;
+        let row_height = if self.section.is_none() && !self.info { bar * 4 / 3 } else { row_height };
         // Avoid a second page when a small reduction keeps every target comfortably tappable.
         let fit = available / rows.len().max(1) as i32;
         let row_height = if self.info { fit.clamp(bar * 2 / 5, bar) } else { row_height.min(fit.max(bar * 4 / 5)) };
@@ -425,7 +433,7 @@ mod tests {
     fn groups_keep_every_reading_binding_and_action_available_once() {
         let mut bindings: Vec<_> = CONTROL_GROUPS.iter().flat_map(|(_, bindings)| bindings.iter().copied()).collect();
         bindings.sort_unstable();
-        assert_eq!(bindings, Binding::ALL.iter().copied().filter(|b| !b.is_global()).collect::<Vec<_>>());
+        assert_eq!(bindings, Binding::ALL);
 
         let mut actions: Vec<_> = ACTION_GROUPS.iter().flat_map(|(_, actions)| actions.iter().copied()).collect();
         actions.extend([Action::Default, Action::Disabled]);

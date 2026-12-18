@@ -101,6 +101,8 @@ impl Index<IntermKind> for Intermissions {
 #[serde(default, rename_all = "kebab-case")]
 pub struct Settings {
     pub system_font: String,
+    #[serde(default)]
+    pub interface_version: u8,
     pub selected_library: usize,
     pub keyboard_layout: String,
     pub frontlight: bool,
@@ -499,10 +501,38 @@ impl Default for BatterySettings {
     }
 }
 
+impl Settings {
+    pub fn migrate_interface(&mut self) {
+        if self.interface_version == 0 {
+            if matches!(self.system_font.as_str(), "Noto Serif" | "Noto Sans") {
+                self.system_font = "Nunito".into();
+            }
+            self.interface_version = 1;
+        }
+    }
+}
+
+#[test]
+fn rounded_interface_only_migrates_previous_defaults_once() {
+    let mut old: Settings = toml::from_str("system-font = 'Noto Serif'").unwrap();
+    let book = old.reader.font_family.clone();
+    old.migrate_interface();
+    assert_eq!(old.system_font, "Nunito");
+    assert_eq!(old.reader.font_family, book);
+    old.system_font = "Noto Sans".into();
+    let mut saved: Settings = toml::from_str(&toml::to_string(&old).unwrap()).unwrap();
+    saved.migrate_interface();
+    assert_eq!(saved.system_font, "Noto Sans");
+    let mut custom: Settings = toml::from_str("system-font = 'Custom'").unwrap();
+    custom.migrate_interface();
+    assert_eq!(custom.system_font, "Custom");
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            system_font: "Noto Sans".into(),
+            system_font: "Nunito".into(),
+            interface_version: 1,
             selected_library: 0,
             libraries: vec![
                 LibrarySettings {

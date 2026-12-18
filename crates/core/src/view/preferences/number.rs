@@ -68,6 +68,13 @@ impl Preferences {
             }
             return;
         }
+        e.edit(key, r, &mut self.children, rq);
+    }
+}
+
+impl Editor {
+    fn edit(&mut self, key: u8, r: Range, children: &mut [Box<dyn View>], rq: &mut RenderQueue) {
+        let e = self;
         if key == 10 && r.integer {
             e.text.clear();
         } else if key == 11 {
@@ -95,8 +102,7 @@ impl Preferences {
         } else {
             e.text.clone()
         };
-        let mut buttons = self
-            .children
+        let mut buttons = children
             .iter_mut()
             .filter_map(|v| v.downcast_mut::<Button>());
         if let Some(field) = buttons.next() {
@@ -110,12 +116,19 @@ impl Preferences {
         }
     }
 
-    pub(super) fn keypad(&mut self, r: Range, top: i32, bar: i32) {
-        let h = bar.min((self.rect.max.y - top) / 6);
+    pub(super) fn keypad(
+        &self,
+        r: Range,
+        rect: Rectangle,
+        top: i32,
+        bar: i32,
+        children: &mut Vec<Box<dyn View>>,
+    ) {
+        let h = bar.min((rect.max.y - top) / 6);
         let gap = h / 12;
-        let w = (self.rect.width() as i32 - 4 * gap).min(7 * h) / 3;
-        let x = self.rect.center().x - 3 * w / 2;
-        let input = &self.editor.text;
+        let w = (rect.width() as i32 - 4 * gap).min(7 * h) / 3;
+        let x = rect.center().x - 3 * w / 2;
+        let input = &self.text;
         let valid = r.parse(input).is_some();
         let bounds = rect![x, top, x + 3 * w, top + h];
         let mut field = Button::new(bounds, Event::Back, r.hint.into())
@@ -126,7 +139,7 @@ impl Preferences {
         } else {
             input.clone()
         });
-        self.children.push(Box::new(field));
+        children.push(Box::new(field));
         for (i, k) in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 11, 12]
             .into_iter()
             .enumerate()
@@ -149,7 +162,138 @@ impl Preferences {
             )
             .calculator_key()
             .disabled(k == 12 && !valid);
-            self.children.push(Box::new(b));
+            children.push(Box::new(b));
         }
+    }
+}
+
+// Per-book edits use the same keys as Settings, but send a value to the
+// open document only. A tap outside the sheet dismisses it without saving.
+pub(crate) struct BookPad {
+    id: Id,
+    kind: ViewId,
+    rect: Rectangle,
+    children: Vec<Box<dyn View>>,
+    editor: Editor,
+    range: Range,
+}
+
+impl BookPad {
+    pub(crate) fn new(screen: Rectangle, kind: ViewId, value: f32, rq: &mut RenderQueue) -> Self {
+        let p = match kind {
+            ViewId::FontSizeMenu => Preference::FontSize,
+            ViewId::LineHeightMenu => Preference::LineHeight,
+            ViewId::MarginWidthMenu => Preference::Margin,
+            _ => unreachable!(),
+        };
+        let range = range(p).unwrap();
+        let bar = (scale_by_dpi(SMALL_BAR_HEIGHT, CURRENT_DEVICE.dpi) as i32)
+            .min(screen.height() as i32 / 8);
+        let center = screen.center();
+        let half = (screen.width() as i32 / 2 - bar / 4).min(4 * bar);
+        let rect = rect![
+            center.x - half,
+            center.y - 7 * bar / 2 - bar / 6,
+            center.x + half,
+            center.y + 7 * bar / 2 + bar / 6
+        ];
+        let editor = Editor {
+            text: ((value * 10000.).round() / 10000.).to_string(),
+            replace: true,
+        };
+        let mut children = Vec::new();
+        let top = rect.min.y + bar / 6;
+        let left = rect.min.x + bar / 3;
+        let right = rect.max.x - bar / 3;
+        let title = super::super::label::Label::new(
+            rect![left, top, right - bar, top + bar],
+            p.label().into(),
+            super::super::Align::Left(0),
+        )
+        .panel_title();
+        let close = super::super::icon::Icon::new(
+            "close",
+            rect![right - bar, top, right, top + bar],
+            Event::BookNumber(None),
+        )
+        .capsule();
+        children.push(Box::new(title) as Box<dyn View>);
+        children.push(Box::new(close));
+        editor.keypad(range, rect, top + bar, bar, &mut children);
+        let id = ID_FEEDER.next();
+        rq.add(RenderData::new(id, rect, UpdateMode::Gui));
+        Self {
+            id,
+            kind,
+            rect,
+            children,
+            editor,
+            range,
+        }
+    }
+}
+
+impl View for BookPad {
+    fn handle_event(
+        &mut self,
+        evt: &Event,
+        _hub: &Hub,
+        bus: &mut Bus,
+        rq: &mut RenderQueue,
+        _context: &mut Context,
+    ) -> bool {
+        match *evt {
+            Event::Select(EntryId::NumberKey(12)) => {
+                if let Some(n) = self.range.parse(&self.editor.text) {
+                    bus.push_back(Event::BookNumber(Some(n)));
+                }
+                true
+            }
+            Event::Select(EntryId::NumberKey(k)) => {
+                self.editor.edit(k, self.range, &mut self.children, rq);
+                true
+            }
+            Event::Gesture(GestureEvent::Tap(pos)) => {
+                if !self.rect.includes(pos) {
+                    bus.push_back(Event::BookNumber(None));
+                }
+                true
+            }
+            Event::Device(DeviceEvent::Finger { .. }) | Event::Gesture(_) => true,
+            _ => false,
+        }
+    }
+    fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, _fonts: &mut Fonts) {
+        use crate::geom::{BorderSpec, CornerSpec};
+        fb.draw_rounded_rectangle_with_border(
+            &self.rect,
+            &CornerSpec::Uniform(self.rect.height() as i32 / 22),
+            &BorderSpec {
+                thickness: 3,
+                color: crate::color::BLACK,
+            },
+            &WHITE,
+        );
+    }
+    fn is_background(&self) -> bool {
+        true
+    }
+    fn rect(&self) -> &Rectangle {
+        &self.rect
+    }
+    fn rect_mut(&mut self) -> &mut Rectangle {
+        &mut self.rect
+    }
+    fn children(&self) -> &Vec<Box<dyn View>> {
+        &self.children
+    }
+    fn children_mut(&mut self) -> &mut Vec<Box<dyn View>> {
+        &mut self.children
+    }
+    fn id(&self) -> Id {
+        self.id
+    }
+    fn view_id(&self) -> Option<ViewId> {
+        Some(self.kind)
     }
 }

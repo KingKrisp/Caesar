@@ -38,11 +38,45 @@ lazy_static! {
         let u = |n: i32| (n as f32 * size as f32 / 56.0).round() as i32;
         let point = |x, y| crate::geom::Point::new(u(x), u(y));
         let (ink, paper) = (crate::color::BLACK, crate::color::WHITE);
-        for name in ["moon", "add-preset", "bulb", "bulb-off"] {
+        for name in ["moon", "add-preset", "bulb", "bulb-off", "sliders", "books", "gear", "book-open"] {
             let mut image = Pixmap::new(size, size, 1);
             image.clear(paper);
             let stroke = u(2).max(1) as f32;
             match name {
+                "sliders" => {
+                    for (x, y) in [(19,12), (37,28), (23,44)] {
+                        image.draw_segment(point(6,y),point(50,y),stroke,stroke,ink);
+                        image.draw_disk(point(x,y),u(8),paper);
+                        image.draw_disk(point(x,y),u(6),ink);
+                        image.draw_disk(point(x,y),u(3),paper);
+                    }
+                },
+                "book-open" => {
+                    for side in [-1, 1] {
+                        let outer = 28 + 22 * side;
+                        for y in [9, 42] {
+                            image.draw_segment(point(28,y+4),point(outer,y),stroke,stroke,ink);
+                        }
+                        image.draw_segment(point(outer,9),point(outer,42),stroke,stroke,ink);
+                    }
+                    image.draw_segment(point(28,13),point(28,46),stroke,stroke,ink);
+                },
+                "books" => {
+                    for (x,y) in [(9,10),(20,6),(30,14)] {
+                        image.draw_segment(point(x,y),point(x,47),stroke*1.6,stroke*1.6,ink);
+                    }
+                    image.draw_segment(point(39,10),point(48,46),stroke*1.6,stroke*1.6,ink);
+                },
+                "gear" => {
+                    for i in 0..8 {
+                        let (sin,cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                        let radial = |r:f32| point(28+(r*cos).round() as i32,28+(r*sin).round() as i32);
+                        image.draw_segment(radial(17.),radial(21.),stroke*2.,stroke*2.,ink);
+                    }
+                    for (r,color) in [(20,ink),(15,paper),(10,ink),(6,paper)] {
+                        image.draw_disk(point(28,28),u(r),color);
+                    }
+                },
                 "moon" => {
                     image.draw_disk(point(26, 30), u(22), ink);
                     image.draw_disk(point(35, 21), u(20), paper);
@@ -81,6 +115,8 @@ pub struct Icon {
     event: Event,
     pub active: bool,
     page_hold: bool,
+    capsule: bool,
+    caption: Option<&'static str>,
 }
 
 impl Icon {
@@ -96,6 +132,7 @@ impl Icon {
             event,
             active: false,
             page_hold: true,
+            capsule: false, caption: None,
         }
     }
 
@@ -107,7 +144,17 @@ impl Icon {
     }
 
     pub fn navigation(rect: Rectangle, dir: CycleDir, event: fn(CycleDir) -> Event) -> Self {
-        Self::new(Self::navigation_name(dir), rect, event(dir))
+        Self::new(Self::navigation_name(dir), rect, event(dir)).capsule()
+    }
+
+    pub fn capsule(mut self) -> Self {
+        self.capsule = true;
+        self
+    }
+
+    pub fn caption(mut self, caption: &'static str) -> Self {
+        self.caption = Some(caption);
+        self
     }
 
     pub fn without_page_hold(mut self) -> Self {
@@ -180,6 +227,47 @@ impl View for Icon {
             TEXT_NORMAL
         };
 
+        if self.capsule || self.caption.is_some() {
+            let r = self.rect;
+            let c = r.center();
+            let h = r.height() as i32;
+            let fg = scheme[1];
+            if let Some(caption) = self.caption {
+                super::surface::card(fb,r,self.active);
+                let mut style = crate::font::NORMAL_STYLE;
+                style.size = 383;
+                let font = crate::font::font_from_style(_fonts,&style,CURRENT_DEVICE.dpi);
+                let plan = font.plan(caption,Some(r.width() as i32 - h/6),None);
+                font.render(fb,fg,&plan,pt!(c.x-plan.width/2,c.y+h/5+font.x_heights.1 as i32/2));
+                let y = c.y-h/8;
+                if self.name == "font_size" {
+                    let mut title = crate::font::MD_KIND;
+                    title.size = 670;
+                    let f = crate::font::font_from_style(_fonts,&title,CURRENT_DEVICE.dpi);
+                    let aa = f.plan("Aa",None,None);
+                    f.render(fb,fg,&aa,pt!(c.x-aa.width/2,y+f.x_heights.1 as i32/2));
+                } else {
+                    let icon = &ICONS_PIXMAPS[&self.name[..]];
+                    fb.draw_blended_pixmap(icon,pt!(c.x-icon.width as i32/2,y-icon.height as i32/2),fg);
+                }
+            } else {
+                fb.draw_rectangle(&r,crate::color::WHITE);
+                let radius = h.min(r.width() as i32)*7/20;
+                fb.draw_disk(c,radius,if self.active {crate::color::BLACK} else {crate::color::GRAY14});
+                if self.name == "menu" {
+                    for x in [-1,0,1] { fb.draw_disk(pt!(c.x+x*radius/3,c.y),(radius/12).max(2),fg); }
+                } else {
+                    let name = match self.name.as_str() {
+                        "back" | "arrow-left" => "angle-left",
+                        "arrow-right" => "angle-right",
+                        name => name,
+                    };
+                    let icon = &ICONS_PIXMAPS[name];
+                    fb.draw_blended_pixmap(icon,pt!(c.x-icon.width as i32/2,c.y-icon.height as i32/2),fg);
+                }
+            }
+            return;
+        }
         let pixmap = ICONS_PIXMAPS.get(&self.name[..]).unwrap();
         let dx = self.align.offset(pixmap.width as i32, self.rect.width() as i32);
         let dy = (self.rect.height() as i32 - pixmap.height as i32) / 2;

@@ -472,6 +472,23 @@ pub fn family_names<P: AsRef<Path>>(search_path: P) -> Result<BTreeSet<String>, 
 
 impl FontFamily {
     pub fn interface(name: &str, reading_fonts: &str) -> Result<Self, Error> {
+        if name == "Nunito" {
+            // Static backing storage must outlive all four FreeType faces.
+            let opener = FontOpener::new()?;
+            let face = |bytes: &'static [u8], weight: &str| -> Result<Font, Error> {
+                let mut font = opener.open_memory(bytes)?;
+                font.set_variations(&[weight]);
+                Ok(font)
+            };
+            let roman = include_bytes!("nunito/Nunito.ttf");
+            let italic = include_bytes!("nunito/Nunito-Italic.ttf");
+            return Ok(Self {
+                regular: face(roman, "wght=550")?,
+                italic: face(italic, "wght=550")?,
+                bold: face(roman, "wght=800")?,
+                bold_italic: face(italic, "wght=800")?,
+            });
+        }
         Self::from_name(name, "fonts").or_else(|_| Self::from_name(name, reading_fonts))
     }
 

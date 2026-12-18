@@ -56,35 +56,33 @@ impl View for ChapterLabel {
 
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
         fb.draw_rectangle(&self.rect, WHITE);
-        if !self.title.is_empty() {
-            let dpi = CURRENT_DEVICE.dpi;
-            let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
-            let padding = font.em() as i32 / 2;
-            let max_width = self.rect.width().saturating_sub(2 * padding as u32) as i32;
-            let max_progress_width = max_width - font.ellipsis.width;
-            let progress_plan = font.plan(&format!(" ({:.1}%)", 100.0 * self.progress),
-                                          Some(max_progress_width),
-                                          None);
-            let max_title_width = max_width - progress_plan.width;
-            let title_plan = font.plan(&self.title,
-                                       Some(max_title_width),
-                                       None);
-            let dx = padding + (max_width - title_plan.width - progress_plan.width) / 2;
-            let dy = (self.rect.height() as i32 - font.x_heights.0 as i32) / 2;
-            let mut pt = pt!(self.rect.min.x + dx, self.rect.max.y - dy);
-            font.render(fb, BLACK, &title_plan, pt);
-            pt.x += title_plan.width;
-            font.render(fb, crate::color::GRAY04, &progress_plan, pt);
-            let h = (padding / 4).max(2);
-            let x = self.rect.min.x + padding;
-            let y = self.rect.max.y - padding;
-            let track = rect![x, y, x + max_width, y + h];
-            let radius = crate::geom::CornerSpec::Uniform(h / 2);
-            fb.draw_rounded_rectangle(&track, &radius, crate::color::GRAY12);
-            let fill = (max_width as f32 * self.progress.clamp(0., 1.)) as i32;
-            if fill >= h {
-                fb.draw_rounded_rectangle(&rect![x, y, x + fill, y + h], &radius, BLACK);
-            }
+        let dpi = CURRENT_DEVICE.dpi;
+        let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
+        let padding = font.em() as i32 / 2;
+        let max_width = self.rect.width().saturating_sub(2 * padding as u32) as i32;
+        let max_progress_width = (max_width - font.ellipsis.width).max(1);
+        let progress_plan = font.plan(&format!("  {:.0}%", 100.0 * self.progress),
+                                      Some(max_progress_width),
+                                      None);
+        let max_title_width = max_width - progress_plan.width;
+        let title_plan = font.plan(if self.title.is_empty() { "Book" } else { &self.title },
+                                   Some(max_title_width),
+                                   None);
+        let dx = padding + (max_width - title_plan.width - progress_plan.width) / 2;
+        let dy = (self.rect.height() as i32 - font.x_heights.0 as i32) / 2;
+        let mut pt = pt!(self.rect.min.x + dx, self.rect.max.y - dy - padding / 3);
+        font.render(fb, BLACK, &title_plan, pt);
+        pt.x += title_plan.width;
+        font.render(fb, crate::color::GRAY04, &progress_plan, pt);
+        let h = (padding / 4).max(2);
+        let x = self.rect.min.x + padding;
+        let y = self.rect.max.y - padding;
+        let track = rect![x, y, x + max_width, y + h];
+        let radius = crate::geom::CornerSpec::Uniform(h / 2);
+        fb.draw_rounded_rectangle(&track, &radius, crate::color::GRAY12);
+        let fill = (max_width as f32 * self.progress.clamp(0., 1.)) as i32;
+        if fill >= h {
+            fb.draw_rounded_rectangle(&rect![x, y, x + fill, y + h], &radius, BLACK);
         }
     }
 

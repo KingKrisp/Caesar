@@ -1,3 +1,4 @@
+use super::preferences::BookPad;
 mod policy;
 mod tool_bar;
 mod bottom_bar;
@@ -988,7 +989,7 @@ impl Reader {
             let title = chapter.map(|(c, _)| c.title.clone())
                                .unwrap_or_default();
             let progress = chapter.map(|(_, p)| p)
-                                  .unwrap_or_default();
+                .unwrap_or_else(|| current_page as f32 / self.pages_count.max(1) as f32);
             let bottom_bar = self.children[index].as_mut().downcast_mut::<BottomBar>().unwrap();
             let neighbors = Neighbors {
                 previous_page: doc.resolve_location(Location::Previous(current_page)),
@@ -1436,7 +1437,7 @@ impl Reader {
                                         &context.settings.reader);
             self.children.insert(2, Box::new(tool_bar) as Box<dyn View>);
 
-            let separator = Filler::new(sp_rect, BLACK);
+            let separator = Filler::new(sp_rect, crate::color::GRAY13);
             self.children.insert(2, Box::new(separator) as Box<dyn View>);
         }
     }
@@ -1471,7 +1472,7 @@ impl Reader {
                                                   s.highlights.len(), s.results_count,
                                                   !s.running.load(AtomicOrdering::Relaxed));
                 self.children.insert(index, Box::new(results_bar) as Box<dyn View>);
-                let separator = Filler::new(sp_rect, BLACK);
+                let separator = Filler::new(sp_rect, crate::color::GRAY13);
                 self.children.insert(index, Box::new(separator) as Box<dyn View>);
                 rect.absorb(&sp_rect);
                 rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
@@ -1514,7 +1515,7 @@ impl Reader {
             if index == 0 {
                 let sp_rect = rect![self.rect.min.x, self.rect.max.y - small_height - small_thickness,
                                     self.rect.max.x, self.rect.max.y - small_height + big_thickness];
-                let separator = Filler::new(sp_rect, BLACK);
+                let separator = Filler::new(sp_rect, crate::color::GRAY13);
                 self.children.insert(index, Box::new(separator) as Box<dyn View>);
             }
 
@@ -1526,7 +1527,7 @@ impl Reader {
             let search_bar = SearchBar::new(rect, ViewId::ReaderSearchInput, "", "", context);
             self.children.insert(index, Box::new(search_bar) as Box<dyn View>);
 
-            let separator = Filler::new(sp_rect, BLACK);
+            let separator = Filler::new(sp_rect, crate::color::GRAY13);
             self.children.insert(index, Box::new(separator) as Box<dyn View>);
 
             rq.add(RenderData::new(self.child(index).id(), *self.child(index).rect(), UpdateMode::Gui));
@@ -1590,7 +1591,7 @@ impl Reader {
                                               self.rect.min.y + 2 * small_height - small_thickness,
                                               self.rect.max.x,
                                               self.rect.min.y + 2 * small_height + big_thickness],
-                                        BLACK);
+                                        crate::color::GRAY13);
             self.children.insert(index, Box::new(separator) as Box<dyn View>);
             index += 1;
 
@@ -1602,7 +1603,7 @@ impl Reader {
                                                       self.rect.max.y - 3 * small_height - small_thickness,
                                                       self.rect.max.x,
                                                       self.rect.max.y - 3 * small_height + big_thickness],
-                                                BLACK);
+                                                crate::color::GRAY13);
                     self.children.insert(index, Box::new(separator) as Box<dyn View>);
                     index += 1;
 
@@ -1619,7 +1620,7 @@ impl Reader {
                                                       self.rect.max.y - 2 * small_height - small_thickness,
                                                       self.rect.max.x,
                                                       self.rect.max.y - 2 * small_height + big_thickness],
-                                                BLACK);
+                                                crate::color::GRAY13);
                     self.children.insert(index, Box::new(separator) as Box<dyn View>);
                     index += 1;
 
@@ -1638,7 +1639,7 @@ impl Reader {
                                                   self.rect.max.y - (small_height + tb_height) as i32 - small_thickness,
                                                   self.rect.max.x,
                                                   self.rect.max.y - (small_height + tb_height) as i32 + big_thickness],
-                                            BLACK);
+                                            crate::color::GRAY13);
                 self.children.insert(index, Box::new(separator) as Box<dyn View>);
                 index += 1;
 
@@ -1657,7 +1658,7 @@ impl Reader {
                                               self.rect.max.y - small_height - small_thickness,
                                               self.rect.max.x,
                                               self.rect.max.y - small_height + big_thickness],
-                                        BLACK);
+                                        crate::color::GRAY13);
             self.children.insert(index, Box::new(separator) as Box<dyn View>);
             index += 1;
 
@@ -1975,39 +1976,6 @@ impl Reader {
         }
     }
 
-    fn toggle_font_size_menu(&mut self, rect: Rectangle, enable: Option<bool>, rq: &mut RenderQueue, context: &mut Context) {
-        if let Some(index) = locate_by_id(self, ViewId::FontSizeMenu) {
-            if let Some(true) = enable {
-                return;
-            }
-
-            rq.add(RenderData::expose(*self.child(index).rect(), UpdateMode::Gui));
-            self.children.remove(index);
-        } else {
-            if let Some(false) = enable {
-                return;
-            }
-
-            let font_size = self.info.reader.as_ref().and_then(|r| r.font_size)
-                                .unwrap_or(context.settings.reader.font_size);
-            let min_font_size = context.settings.reader.font_size / 2.0;
-            let max_font_size = 3.0 * context.settings.reader.font_size / 2.0;
-            let entries = (0..=20).filter_map(|v| {
-                let fs = font_size - 1.0 + v as f32 / 10.0;
-                if fs >= min_font_size && fs <= max_font_size {
-                    Some(EntryKind::RadioButton(format!("{:.1}", fs),
-                                                EntryId::SetFontSize(v),
-                                                (fs - font_size).abs() < 0.05))
-                } else {
-                    None
-                }
-            }).collect();
-            let font_size_menu = Menu::new(rect, ViewId::FontSizeMenu, MenuKind::Contextual, entries, context);
-            rq.add(RenderData::new(font_size_menu.id(), *font_size_menu.rect(), UpdateMode::Gui));
-            self.children.push(Box::new(font_size_menu) as Box<dyn View>);
-        }
-    }
-
     fn toggle_text_align_menu(&mut self, rect: Rectangle, enable: Option<bool>, rq: &mut RenderQueue, context: &mut Context) {
         if let Some(index) = locate_by_id(self, ViewId::TextAlignMenu) {
             if let Some(true) = enable {
@@ -2032,33 +2000,6 @@ impl Reader {
             let text_align_menu = Menu::new(rect, ViewId::TextAlignMenu, MenuKind::Contextual, entries, context);
             rq.add(RenderData::new(text_align_menu.id(), *text_align_menu.rect(), UpdateMode::Gui));
             self.children.push(Box::new(text_align_menu) as Box<dyn View>);
-        }
-    }
-
-    fn toggle_line_height_menu(&mut self, rect: Rectangle, enable: Option<bool>, rq: &mut RenderQueue, context: &mut Context) {
-        if let Some(index) = locate_by_id(self, ViewId::LineHeightMenu) {
-            if let Some(true) = enable {
-                return;
-            }
-
-            rq.add(RenderData::expose(*self.child(index).rect(), UpdateMode::Gui));
-            self.children.remove(index);
-        } else {
-            if let Some(false) = enable {
-                return;
-            }
-
-            let line_height = self.info.reader.as_ref()
-                                  .and_then(|r| r.line_height).unwrap_or(context.settings.reader.line_height);
-            let entries = (0..=10).map(|x| {
-                let lh = 1.0 + x as f32 / 10.0;
-                EntryKind::RadioButton(format!("{:.1}", lh),
-                                       EntryId::SetLineHeight(x),
-                                       (lh - line_height).abs() < 0.05)
-            }).collect();
-            let line_height_menu = Menu::new(rect, ViewId::LineHeightMenu, MenuKind::DropDown, entries, context);
-            rq.add(RenderData::new(line_height_menu.id(), *line_height_menu.rect(), UpdateMode::Gui));
-            self.children.push(Box::new(line_height_menu) as Box<dyn View>);
         }
     }
 
@@ -2109,36 +2050,6 @@ impl Reader {
             let contrast_gray_menu = Menu::new(rect, ViewId::ContrastGrayMenu, MenuKind::DropDown, entries, context);
             rq.add(RenderData::new(contrast_gray_menu.id(), *contrast_gray_menu.rect(), UpdateMode::Gui));
             self.children.push(Box::new(contrast_gray_menu) as Box<dyn View>);
-        }
-    }
-
-    fn toggle_margin_width_menu(&mut self, rect: Rectangle, enable: Option<bool>, rq: &mut RenderQueue, context: &mut Context) {
-        if let Some(index) = locate_by_id(self, ViewId::MarginWidthMenu) {
-            if let Some(true) = enable {
-                return;
-            }
-
-            rq.add(RenderData::expose(*self.child(index).rect(), UpdateMode::Gui));
-            self.children.remove(index);
-        } else {
-            if let Some(false) = enable {
-                return;
-            }
-
-            let reflowable = self.reflowable;
-            let margin_width = self.info.reader.as_ref()
-                                   .and_then(|r| if reflowable { r.margin_width } else { r.screen_margin_width })
-                                   .unwrap_or_else(|| if reflowable { context.settings.reader.margin_width } else { 0 });
-            let min_margin_width = context.settings.reader.min_margin_width;
-            let max_margin_width = context.settings.reader.max_margin_width;
-            let entries = (min_margin_width..=max_margin_width).map(|mw|
-                EntryKind::RadioButton(format!("{}", mw),
-                                       EntryId::SetMarginWidth(mw),
-                                       mw == margin_width)
-            ).collect();
-            let margin_width_menu = Menu::new(rect, ViewId::MarginWidthMenu, MenuKind::DropDown, entries, context);
-            rq.add(RenderData::new(margin_width_menu.id(), *margin_width_menu.rect(), UpdateMode::Gui));
-            self.children.push(Box::new(margin_width_menu) as Box<dyn View>);
         }
     }
 
@@ -3605,20 +3516,8 @@ impl View for Reader {
                 self.toggle_font_family_menu(rect, None, rq, context);
                 true
             },
-            Event::ToggleNear(ViewId::FontSizeMenu, rect) => {
-                self.toggle_font_size_menu(rect, None, rq, context);
-                true
-            },
             Event::ToggleNear(ViewId::TextAlignMenu, rect) => {
                 self.toggle_text_align_menu(rect, None, rq, context);
-                true
-            },
-            Event::ToggleNear(ViewId::MarginWidthMenu, rect) => {
-                self.toggle_margin_width_menu(rect, None, rq, context);
-                true
-            },
-            Event::ToggleNear(ViewId::LineHeightMenu, rect) => {
-                self.toggle_line_height_menu(rect, None, rq, context);
                 true
             },
             Event::ToggleNear(ViewId::ContrastExponentMenu, rect) => {
@@ -3929,21 +3828,29 @@ impl View for Reader {
                 self.set_text_align(text_align, hub, rq, context);
                 true
             },
-            Event::Select(EntryId::SetFontSize(v)) => {
-                let font_size = self.info.reader.as_ref()
-                                    .and_then(|r| r.font_size)
-                                    .unwrap_or(context.settings.reader.font_size);
-                let font_size = font_size - 1.0 + v as f32 / 10.0;
-                self.set_font_size(font_size, hub, rq, context);
+            Event::ToggleNear(kind @ (ViewId::FontSizeMenu | ViewId::MarginWidthMenu | ViewId::LineHeightMenu), _) => {
+                let book = self.info.reader.as_ref();
+                let defaults = &context.settings.reader;
+                let value = match kind {
+                    ViewId::FontSizeMenu => book.and_then(|r| r.font_size).unwrap_or(defaults.font_size),
+                    ViewId::LineHeightMenu => book.and_then(|r| r.line_height).unwrap_or(defaults.line_height),
+                    _ if self.reflowable => book.and_then(|r| r.margin_width).unwrap_or(defaults.margin_width) as f32,
+                    _ => book.and_then(|r| r.screen_margin_width).unwrap_or(0) as f32,
+                };
+                self.children.push(Box::new(BookPad::new(self.rect, kind, value, rq)));
                 true
             },
-            Event::Select(EntryId::SetMarginWidth(width)) => {
-                self.set_margin_width(width, hub, rq, context);
-                true
-            },
-            Event::Select(EntryId::SetLineHeight(v)) => {
-                let line_height = 1.0 + v as f32 / 10.0;
-                self.set_line_height(line_height, hub, rq, context);
+            Event::BookNumber(value) => {
+                if let Some(i) = locate::<BookPad>(self) {
+                    let pad = self.children.remove(i);
+                    rq.add(RenderData::expose(*pad.rect(), UpdateMode::Gui));
+                    match (pad.view_id(), value) {
+                        (Some(ViewId::FontSizeMenu), Some(n)) => self.set_font_size(n,hub,rq,context),
+                        (Some(ViewId::LineHeightMenu), Some(n)) => self.set_line_height(n,hub,rq,context),
+                        (Some(ViewId::MarginWidthMenu), Some(n)) => self.set_margin_width(n as i32,hub,rq,context),
+                        _ => (),
+                    }
+                }
                 true
             },
             Event::Select(EntryId::SetContrastExponent(v)) => {
@@ -4156,7 +4063,7 @@ impl View for Reader {
                                               scale_by_dpi(BIG_BAR_HEIGHT, dpi) as i32);
             let mut floating_layer_start = 0;
 
-            self.children.retain(|child| !child.is::<Menu>());
+            self.children.retain(|child| !child.is::<Menu>() && !child.is::<BookPad>());
 
             if self.children[0].is::<TopBar>() {
                 let top_bar_rect = rect![rect.min.x, rect.min.y,

@@ -13,7 +13,7 @@ use crate::input::DeviceEvent;
 use crate::unit::scale_by_dpi;
 use crate::geom::Rectangle;
 use crate::font::Fonts;
-use crate::color::{SEPARATOR_NORMAL, WHITE};
+use crate::color::WHITE;
 use crate::context::Context;
 
 #[derive(Debug)]
@@ -68,13 +68,13 @@ impl ToolBar {
                                                     rect![x_offset, rect.min.y,
                                                           x_offset + side + line_height_label_width, rect.min.y + side],
                                                     Event::Show(ViewId::LineHeightMenu),
-                                                    format!("{:.1} em", line_height));
+                                                    format!("{}×", line_height));
             children.push(Box::new(line_height_icon) as Box<dyn View>);
 
             // Separator.
             let separator = Filler::new(rect![rect.min.x, rect.min.y + side,
                                               rect.max.x, rect.max.y - side],
-                                        SEPARATOR_NORMAL);
+                                        WHITE);
             children.push(Box::new(separator) as Box<dyn View>);
 
             // Start of second row.
@@ -85,7 +85,7 @@ impl ToolBar {
             let text_align_icon = Icon::new(text_align.icon_name(),
                                            text_align_rect,
                                            Event::ToggleNear(ViewId::TextAlignMenu, text_align_rect));
-            children.push(Box::new(text_align_icon) as Box<dyn View>);
+            children.push(Box::new(text_align_icon.caption("Align")) as Box<dyn View>);
 
             let font_size = reader_info.and_then(|r| r.font_size)
                                        .unwrap_or(reader_settings.font_size);
@@ -94,7 +94,7 @@ impl ToolBar {
             let font_size_icon = Icon::new("font_size",
                                            font_size_rect,
                                            Event::ToggleNear(ViewId::FontSizeMenu, font_size_rect));
-            children.push(Box::new(font_size_icon) as Box<dyn View>);
+            children.push(Box::new(font_size_icon.caption("Size")) as Box<dyn View>);
 
             let slider = Slider::new(rect![rect.min.x + 2 * side, rect.max.y - side,
                                            rect.max.x - 2 * side, rect.max.y],
@@ -112,7 +112,7 @@ impl ToolBar {
             let contrast_icon = Icon::new("contrast",
                                           contrast_icon_rect,
                                           Event::ToggleNear(ViewId::ContrastExponentMenu, contrast_icon_rect));
-            children.push(Box::new(contrast_icon) as Box<dyn View>);
+            children.push(Box::new(contrast_icon.caption("Contrast")) as Box<dyn View>);
 
             let contrast_exponent = reader_info.and_then(|r| r.contrast_exponent)
                                                .unwrap_or(DEFAULT_CONTRAST_EXPONENT);
@@ -129,7 +129,7 @@ impl ToolBar {
             let gray_icon = Icon::new("gray",
                                       gray_icon_rect,
                                       Event::ToggleNear(ViewId::ContrastGrayMenu, gray_icon_rect));
-            children.push(Box::new(gray_icon) as Box<dyn View>);
+            children.push(Box::new(gray_icon.caption("Gray")) as Box<dyn View>);
 
             let contrast_gray = reader_info.and_then(|r| r.contrast_gray)
                                            .unwrap_or(DEFAULT_CONTRAST_GRAY);
@@ -152,7 +152,7 @@ impl ToolBar {
             // Separator.
             let separator = Filler::new(rect![rect.min.x, rect.min.y + side,
                                               rect.max.x, rect.max.y - side],
-                                        SEPARATOR_NORMAL);
+                                        WHITE);
             children.push(Box::new(separator) as Box<dyn View>);
 
 
@@ -161,7 +161,7 @@ impl ToolBar {
                                       rect![rect.min.x, rect.max.y - side,
                                             rect.min.x + side, rect.max.y],
                                       Event::Show(ViewId::MarginCropper));
-            children.push(Box::new(crop_icon) as Box<dyn View>);
+            children.push(Box::new(crop_icon.caption("Crop")) as Box<dyn View>);
 
             let remaining_width = rect.width() as i32 - 3 * side;
             let margin_label_width = (2 * side).min(remaining_width);
@@ -201,13 +201,13 @@ impl ToolBar {
                                     rect![rect.max.x - 2 * side, rect.max.y - side,
                                           rect.max.x - side, rect.max.y],
                                     Event::Show(ViewId::SearchBar));
-        children.push(Box::new(search_icon) as Box<dyn View>);
+        children.push(Box::new(search_icon.caption("Search")) as Box<dyn View>);
 
         let toc_icon = Icon::new("toc",
                                  rect![rect.max.x - side, rect.max.y - side,
                                        rect.max.x, rect.max.y],
                                  Event::Show(ViewId::TableOfContents));
-        children.push(Box::new(toc_icon) as Box<dyn View>);
+        children.push(Box::new(toc_icon.caption("Contents")) as Box<dyn View>);
 
         ToolBar {
             id,
@@ -232,7 +232,7 @@ impl ToolBar {
 
     pub fn update_line_height(&mut self, line_height: f32, rq: &mut RenderQueue) {
         if let Some(labeled_icon) = self.children[2].downcast_mut::<LabeledIcon>() {
-            labeled_icon.update(&format!("{:.1} em", line_height), rq);
+            labeled_icon.update(&format!("{}×", line_height), rq);
         }
     }
 

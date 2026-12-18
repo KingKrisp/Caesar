@@ -1,10 +1,10 @@
-use crate::framebuffer::Framebuffer;
-use crate::view::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, Align};
-use crate::view::icon::Icon;
-use crate::view::label::Label;
-use crate::geom::Rectangle;
-use crate::font::Fonts;
 use crate::context::Context;
+use crate::font::Fonts;
+use crate::framebuffer::{Framebuffer, UpdateMode};
+use crate::geom::Rectangle;
+use crate::gesture::GestureEvent;
+use crate::input::{DeviceEvent, FingerStatus};
+use crate::view::{Bus, Event, Hub, Id, RenderData, RenderQueue, View, ID_FEEDER};
 
 #[derive(Debug)]
 pub struct LabeledIcon {
@@ -12,68 +12,88 @@ pub struct LabeledIcon {
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
     event: Event,
+    caption: &'static str,
+    text: String,
+    active: bool,
 }
 
 impl LabeledIcon {
-    pub fn new(name: &str, rect: Rectangle, event: Event, text: String) -> LabeledIcon {
-        let id = ID_FEEDER.next();
-        let mut children = Vec::new();
-        let side = rect.height() as i32;
-
-        let icon = Icon::new(name,
-                             rect![rect.min.x, rect.min.y,
-                                   rect.min.x + side, rect.max.y],
-                             Event::Validate);
-        children.push(Box::new(icon) as Box<dyn View>);
-
-        let label = Label::new(rect![rect.min.x + side, rect.min.y,
-                                     rect.max.x, rect.max.y],
-                               text,
-                               Align::Left(0))
-                          .event(Some(Event::Validate));
-        children.push(Box::new(label) as Box<dyn View>);
-
-        LabeledIcon {
-            id,
+    pub fn new(name: &str, rect: Rectangle, event: Event, text: String) -> Self {
+        let caption = match name {
+            "font_family" => "Typeface",
+            "line_height" => "Spacing",
+            "margin" => "Margins",
+            _ => "Size",
+        };
+        Self {
+            id: ID_FEEDER.next(),
             rect,
-            children,
+            children: Vec::new(),
             event,
+            caption,
+            text,
+            active: false,
         }
     }
 
     pub fn update(&mut self, text: &str, rq: &mut RenderQueue) {
-        if let Some(label) = self.children[1].downcast_mut::<Label>() {
-            label.update(text, rq);
+        if self.text != text {
+            self.text = text.into();
+            rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
         }
     }
 }
 
 impl View for LabeledIcon {
-    fn handle_event(&mut self, evt: &Event, _hub: &Hub, bus: &mut Bus, _rq: &mut RenderQueue, _context: &mut Context) -> bool {
+    fn handle_event(
+        &mut self,
+        evt: &Event,
+        _hub: &Hub,
+        bus: &mut Bus,
+        rq: &mut RenderQueue,
+        _context: &mut Context,
+    ) -> bool {
         match *evt {
-            Event::Validate => {
+            Event::Device(DeviceEvent::Finger {
+                status: FingerStatus::Down,
+                position,
+                ..
+            }) if self.rect.includes(position) => {
+                self.active = true;
+                rq.add(RenderData::new(self.id, self.rect, UpdateMode::Fast));
+                true
+            }
+            Event::Device(DeviceEvent::Finger {
+                status: FingerStatus::Up,
+                ..
+            }) if self.active => {
+                self.active = false;
+                rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+                true
+            }
+            Event::Gesture(GestureEvent::Tap(p)) if self.rect.includes(p) => {
                 if let Event::Show(view_id) = self.event {
                     bus.push_back(Event::ToggleNear(view_id, self.rect));
                 } else {
                     bus.push_back(self.event.clone());
                 }
                 true
-            },
+            }
             _ => false,
         }
     }
 
-    fn render(&self, _fb: &mut dyn Framebuffer, _rect: Rectangle, _fonts: &mut Fonts) {
+    fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
+        super::surface::tile(fb, fonts, self.rect, self.caption, &self.text, self.active);
     }
 
-    fn resize(&mut self, rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        let side = rect.height() as i32;
-        self.children[0].resize(rect![rect.min.x, rect.min.y,
-                                      rect.min.x + side, rect.max.y],
-                                hub, rq, context);
-        self.children[1].resize(rect![rect.min.x + side, rect.min.y,
-                                     rect.max.x, rect.max.y],
-                                hub, rq, context);
+    fn resize(
+        &mut self,
+        rect: Rectangle,
+        _hub: &Hub,
+        _rq: &mut RenderQueue,
+        _context: &mut Context,
+    ) {
         if let Event::ToggleNear(_, ref mut event_rect) = self.event {
             *event_rect = rect;
         }

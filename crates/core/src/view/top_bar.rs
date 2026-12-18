@@ -58,11 +58,11 @@ impl TopBar {
         Self {
             id: ID_FEEDER.next(), rect,
             children: vec![
-                Box::new(Icon::new(root, search, root_event)),
-                Box::new(Icon::new(name, light, Event::Show(ViewId::Frontlight))),
+                Box::new(Icon::new(root, search, root_event).capsule()),
+                Box::new(Icon::new(name, light, Event::Show(ViewId::Frontlight)).capsule()),
                 Box::new(clock),
                 Box::new(Battery::new(battery, capacity)),
-                Box::new(Icon::new("menu", menu, Event::ToggleNear(ViewId::MainMenu, menu))),
+                Box::new(Icon::new("menu", menu, Event::ToggleNear(ViewId::MainMenu, menu)).capsule()),
             ],
         }
     }

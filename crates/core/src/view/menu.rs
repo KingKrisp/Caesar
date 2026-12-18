@@ -77,11 +77,9 @@ impl Menu {
         let top_min = small_height + big_half(thickness);
         let bottom_max = height as i32 - small_height - small_half(thickness);
 
-        let border_space = if kind == MenuKind::DropDown {
-            border_thickness
-        } else {
-            2 * border_thickness
-        };
+        let border_space = 2 * border_thickness;
+        let inset = if kind == MenuKind::DropDown { small_height / 7 } else { 0 };
+        y_start += dir * inset;
 
         let mut usable_space = if dir.is_positive() {
             bottom_max - y_start
@@ -132,27 +130,20 @@ impl Menu {
             free_width.max(4 * small_height).min(max_width)
         } else { free_width.min(max_width) };
 
-        let (mut x_min, mut x_max) = if kind == MenuKind::SubMenu {
+        let mut x_min = if kind == MenuKind::SubMenu {
             let west_space = target.min.x;
             let east_space = width as i32 - target.max.x;
             if west_space > east_space {
-                (target.min.x - entry_width, target.min.x)
+                target.min.x - entry_width
             } else {
-                (target.max.x, target.max.x + entry_width)
+                target.max.x
             }
         } else {
-            (center.x - small_half(entry_width), center.x + big_half(entry_width))
+            center.x - small_half(entry_width)
         };
 
-        if x_min < 0 {
-            x_max -= x_min;
-            x_min = 0;
-        }
-
-        if x_max > width as i32 {
-            x_min += width as i32 - x_max;
-            x_max = width as i32;
-        }
+        x_min = x_min.clamp(inset, width as i32 - inset - entry_width);
+        let x_max = x_min + entry_width;
 
         let entries_count = entries.len();
 
@@ -190,7 +181,7 @@ impl Menu {
                     }
                 }
 
-                let corner_spec = if kind != MenuKind::DropDown && entries_count == 1 {
+                let corner_spec = if entries_count == 1 {
                     Some(CornerSpec::Uniform(border_radius))
                 } else if i == entries_count - 1 {
                     if dir.is_positive() {
@@ -198,7 +189,7 @@ impl Menu {
                     } else {
                         Some(CornerSpec::North(border_radius))
                     }
-                } else if kind != MenuKind::DropDown && i == 0 {
+                } else if i == 0 {
                     if dir.is_positive() {
                         Some(CornerSpec::North(border_radius))
                     } else {
@@ -311,15 +302,7 @@ impl View for Menu {
         let border_radius = scale_by_dpi(BORDER_RADIUS_MEDIUM, dpi) as i32;
         let border_thickness = scale_by_dpi(THICKNESS_LARGE, dpi) as u16;
 
-        let corners = if self.kind == MenuKind::DropDown {
-            if self.dir.is_positive() {
-                CornerSpec::South(border_radius)
-            } else {
-                CornerSpec::North(border_radius)
-            }
-        } else {
-            CornerSpec::Uniform(border_radius)
-        };
+        let corners = CornerSpec::Uniform(border_radius);
 
         if self.kind == MenuKind::Contextual {
             let font = font_from_style(fonts, &NORMAL_STYLE, dpi);

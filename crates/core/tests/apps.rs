@@ -289,6 +289,15 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
             snapshot(&prefs, &mut context, &format!("{}-{}", name, width));
             prefs = Preferences::new(rect, &mut rq, &mut context);
         }
+        snapshot(&prefs, &mut context, &format!("root-{}", width));
+        let controls = button_center(&prefs, 1);
+        tap(&mut prefs, controls, &mut context);
+        let shortcuts = button_center(&prefs, 0);
+        tap(&mut prefs, shortcuts, &mut context);
+        assert_eq!(prefs.children().iter().filter(|v| v.is::<Button>()).count(), 2);
+        snapshot(&prefs, &mut context, &format!("shortcuts-{}", width));
+        dispatch(&mut prefs, Event::Back, &mut context);
+        dispatch(&mut prefs, Event::Back, &mut context);
         select(&mut prefs, EntryId::SettingsSection(0), &mut context);
         snapshot(&prefs, &mut context, &format!("settings-{}", width));
 
@@ -304,7 +313,7 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
         snapshot(&prefs, &mut context, &format!("power-{}", width));
         tap(&mut prefs, cover, &mut context);
         assert!(context.settings.sleep_cover);
-        select(&mut prefs, EntryId::SettingsSection(6), &mut context);
+        select(&mut prefs, EntryId::SettingsSection(5), &mut context);
         let clock_format = button_center(&prefs, 0);
         tap(&mut prefs, clock_format, &mut context);
         assert_eq!(context.settings.time_format, "%I:%M %p");
