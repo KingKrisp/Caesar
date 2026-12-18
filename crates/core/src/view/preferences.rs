@@ -116,7 +116,7 @@ impl Preferences {
         match self.section {
             Some(0) => vec![SystemFont, Rotation, Refresh, RefreshInverted, Adaptive],
             Some(1) => vec![Sleep, SleepCover, PowerOff],
-            Some(5) => vec![TimeFormat, DateFormat, Keyboard, AutoShare],
+            Some(5) => vec![TimeFormat, SetTime, DateFormat, Keyboard, AutoShare],
             Some(2) => vec![FontFamily, FontSize, Margin, LineHeight, Alignment, IgnoreCss, Continuous],
             Some(3) => vec![Thumbnails, FirstColumn, SecondColumn, StartupImport, UsbImport, AddressBar, NavigationBar],
             Some(4) => match self.group {
@@ -133,7 +133,7 @@ impl Preferences {
     fn options(&self, preference: Preference, context: &Context) -> Vec<(String, Value)> {
         use Preference::*;
         match preference {
-            Sleep | PowerOff | FontSize | Margin | LineHeight | Refresh | RefreshInverted | StripWidth | CornerWidth => Vec::new(),
+            SetTime | Sleep | PowerOff | FontSize | Margin | LineHeight | Refresh | RefreshInverted | StripWidth | CornerWidth => Vec::new(),
             Adaptive | SleepCover | AutoShare | IgnoreCss | Continuous | Thumbnails |
             StartupImport | UsbImport | AddressBar | NavigationBar => vec![("Off".into(), Value::Bool(false)), ("On".into(), Value::Bool(true))],
             Rotation => if CURRENT_DEVICE.has_gyroscope() { texts(&["Automatic", "Portrait", "Landscape"]) }

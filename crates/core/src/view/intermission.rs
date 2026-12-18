@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use crate::device::CURRENT_DEVICE;
 use crate::document::{Location, open};
 use crate::geom::Rectangle;
-use crate::font::{Fonts, font_from_style, DISPLAY_STYLE};
+use crate::font::{Fonts, font_from_style, MD_KIND};
 use super::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue};
 use crate::framebuffer::Framebuffer;
 use crate::settings::{IntermKind, LOGO_SPECIAL_PATH, COVER_SPECIAL_PATH};
@@ -16,6 +16,7 @@ pub struct Intermission {
     children: Vec<Box<dyn View>>,
     message: Message,
     halt: bool,
+    share: bool,
 }
 
 pub enum Message {
@@ -49,6 +50,7 @@ impl Intermission {
             rect,
             children: Vec::new(),
             message,
+            share: kind == IntermKind::Share,
             halt: kind == IntermKind::PowerOff,
         }
     }
@@ -72,34 +74,33 @@ impl View for Intermission {
             Message::Text(ref text) => {
                 let dpi = CURRENT_DEVICE.dpi;
 
-                let font = font_from_style(fonts, &DISPLAY_STYLE, dpi);
-                let padding = font.em() as i32;
-                let max_width = self.rect.width() as i32 - 3 * padding;
-                let mut plan = font.plan(text, None, None);
-
-                if plan.width > max_width {
-                    let scale = max_width as f32 / plan.width as f32;
-                    let size = (scale * DISPLAY_STYLE.size as f32) as u32;
-                    font.set_size(size, dpi);
-                    plan = font.plan(text, None, None);
+                let center = self.rect.center();
+                let unit = self.rect.width().min(self.rect.height()) as i32 / 32;
+                let c = pt!(center.x, center.y - 2 * unit);
+                let paper = if self.halt { crate::color::GRAY02 } else { crate::color::GRAY14 };
+                let ink = scheme[1];
+                fb.draw_disk(c, 3 * unit, paper);
+                let r = 3 * unit / 2;
+                if self.share {
+                    fb.draw_disk(pt!(c.x-unit,c.y), unit/2, ink);
+                    fb.draw_disk(pt!(c.x+unit,c.y), unit/2, ink);
+                    fb.draw_segment(pt!(c.x-unit,c.y), pt!(c.x+unit,c.y), 3., 3., ink);
+                } else if self.halt {
+                    fb.draw_disk(c, r, ink);
+                    fb.draw_disk(c, r - unit / 3, paper);
+                    fb.draw_rectangle(&rect![c.x-unit/2,c.y-2*unit,c.x+unit/2,c.y], paper);
+                    let stroke = unit as f32 / 6.;
+                    fb.draw_segment(pt!(c.x,c.y-r-unit/4), pt!(c.x,c.y-unit/6), stroke, stroke, ink);
+                } else {
+                    fb.draw_disk(c, r, ink);
+                    fb.draw_disk(pt!(c.x+unit*2/3,c.y-unit*2/3), r-unit/6, paper);
+                    fb.draw_disk(pt!(c.x+unit,c.y-unit), unit/6, ink);
                 }
-
-                let x_height = font.x_heights.0 as i32;
-
-                let dx = (self.rect.width() as i32 - plan.width) / 2;
-                let dy = (self.rect.height() as i32) / 3;
-
-                font.render(fb, scheme[1], &plan, pt!(dx, dy));
-
-                let mut doc = open("icons/dodecahedron.svg").unwrap();
-                let (width, height) = doc.dims(0).unwrap();
-                let scale = (plan.width as f32 / width.max(height) as f32) / 4.0;
-                let (pixmap, _) = doc.pixmap(Location::Exact(0), scale, 1).unwrap();
-                let dx = (self.rect.width() as i32 - pixmap.width as i32) / 2;
-                let dy = dy + 2 * x_height;
-                let pt = self.rect.min + pt!(dx, dy);
-
-                fb.draw_blended_pixmap(&pixmap, pt, scheme[1]);
+                let mut style = MD_KIND;
+                style.size = (2 * unit * 72 * 64) as u32 / dpi as u32;
+                let font = font_from_style(fonts, &style, dpi);
+                let plan = font.plan(text, Some(self.rect.width() as i32 - 4 * unit), None);
+                font.render(fb, ink, &plan, pt!(center.x - plan.width/2, center.y + 4*unit));
             },
             Message::Image(ref path) => {
                 if let Some(mut doc) = open(path) {

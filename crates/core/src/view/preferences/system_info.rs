@@ -89,12 +89,10 @@ pub(super) fn rows(context: &mut Context) -> Vec<Row> {
     if let Ok(levels) = context.battery.capacity() {
         if let Some(level) = levels.first() {
             let minutes = context.battery.remaining_minutes(*level);
-            let estimate = match (minutes / 60, minutes % 60) {
-                (0, m) => format!("{m} min"),
-                (h, 0) => format!("{h} h"),
-                (h, m) => format!("{h} h {m} min"),
-            };
-            rows.push(Row::info("Battery", format!("{level:.0}% · about {estimate} left")));
+            let status = context.battery.status().ok().and_then(|v| v.first().copied())
+                .unwrap_or(crate::battery::Status::Unknown);
+            let estimate = crate::battery::estimate(status, minutes);
+            rows.push(Row::info("Battery", format!("{level:.0}% · {estimate}")));
         }
     }
     if let Ok(stat) = nix::sys::statvfs::statvfs(&context.library.home) {

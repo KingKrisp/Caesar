@@ -73,14 +73,15 @@ fn observed_minutes(start: f32, level: f32, seconds: f32) -> Option<u32> {
 }
 
 impl Battery for KoboBattery {
-    fn remaining_minutes(&self, level: f32) -> u32 {
+    fn remaining_minutes(&self, level: f32) -> Option<u32> {
+        if level == 0. { return Some(0); }
         std::fs::read_to_string(&self.gauge).ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .filter(|&seconds| seconds > 0 && seconds < 30 * 86400)
             .map(|seconds| seconds.div_ceil(60))
             .or_else(|| self.baseline.and_then(|(when, start)|
                 observed_minutes(start, level, when.elapsed().as_secs_f32())))
-            .unwrap_or_else(|| super::nominal_minutes(level))
+
     }
 
     fn capacity(&mut self) -> Result<Vec<f32>, Error> {
@@ -89,7 +90,10 @@ impl Battery for KoboBattery {
         self.capacity.read_to_string(&mut buf)?;
         let capacity = buf.trim_end().parse::<f32>()
                                      .unwrap_or(0.0);
-        if self.baseline.map_or(true, |(_, start)| capacity > start) {
+        let status = self.status().ok().and_then(|v| v.first().copied());
+        if status.is_some_and(Status::is_wired) {
+            self.baseline = None;
+        } else if self.baseline.map_or(true, |(_, start)| capacity > start) {
             self.baseline = Some((Instant::now(), capacity));
         }
         if matches!(self.is_power_cover_connected(), Ok(true)) {
@@ -144,5 +148,9 @@ fn estimate_needs_a_measurable_drop() {
     assert_eq!(observed_minutes(80., 79., 900.), None);
     assert_eq!(observed_minutes(80., 75., 120.), None);
     assert_eq!(observed_minutes(80., 75., 3600.), Some(900));
-    assert_eq!(super::nominal_minutes(50.), 600);
+    assert_eq!(observed_minutes(85., 75., 3600.), Some(450));
+    assert_eq!(observed_minutes(65., 60., 3600.), Some(720));
+    assert_eq!(observed_minutes(65., 66., 3600.), None);
+    assert_eq!(super::estimate(Status::Discharging, None), "Estimating…");
+    assert_eq!(super::estimate(Status::Charging, Some(30)), "Charging");
 }

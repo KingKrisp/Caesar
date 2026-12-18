@@ -18,7 +18,7 @@ pub struct Clock {
 
 impl Clock {
     pub fn new(rect: &mut Rectangle, context: &mut Context) -> Clock {
-        let time = Local::now();
+        let time = now();
         let format = context.settings.time_format.clone();
         let font = font_from_style(&mut context.fonts, &NORMAL_STYLE, CURRENT_DEVICE.dpi);
         let width = font.plan(&time.format(&format).to_string(), None, None).width + font.em() as i32;
@@ -33,7 +33,7 @@ impl Clock {
     }
 
     pub fn update(&mut self, rq: &mut RenderQueue) {
-        let now = Local::now();
+        let now = now();
         if now.format(&self.format).to_string() == self.time.format(&self.format).to_string() {
             return;
         }
@@ -88,4 +88,36 @@ impl View for Clock {
     fn id(&self) -> Id {
         self.id
     }
+}
+
+#[cfg(not(target_arch = "arm"))]
+static OFFSET: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub(crate) fn now() -> DateTime<Local> {
+    let time = Local::now();
+    #[cfg(not(target_arch = "arm"))]
+    let time = time + chrono::Duration::seconds(OFFSET.load(std::sync::atomic::Ordering::Relaxed));
+    time
+}
+
+pub(super) fn set_time(minutes: u32, _context: &Context) -> Result<(), &'static str> {
+    let target = now().date_naive().and_hms_opt(minutes / 60, minutes % 60, 0)
+        .and_then(|t| t.and_local_timezone(Local).earliest())
+        .ok_or("Invalid local time")?;
+    #[cfg(target_arch = "arm")]
+    {
+        let ts = libc::timespec {
+            tv_sec: target.timestamp().try_into().map_err(|_| "Time out of range")?,
+            tv_nsec: 0,
+        };
+        if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) } != 0 {
+            return Err("Could not set the Kobo clock");
+        }
+        if _context.rtc.as_ref().is_none_or(|rtc| rtc.sync_time().is_err()) {
+            return Err("Time set, but it may reset on restart");
+        }
+    }
+    #[cfg(not(target_arch = "arm"))]
+    OFFSET.store(target.timestamp() - Local::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }

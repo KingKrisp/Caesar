@@ -21,13 +21,22 @@ impl Status {
     }
 }
 
-// Initial estimate until the gauge reports time or we observe enough drain.
-fn nominal_minutes(level: f32) -> u32 {
-    (level.clamp(0.0, 100.0) * 12.0).round() as u32
+pub fn estimate(status: Status, minutes: Option<u32>) -> String {
+    match status {
+        Status::Charging => return "Charging".into(),
+        Status::Charged => return "Plugged in".into(),
+        _ => (),
+    }
+    let Some(m) = minutes else { return "Estimating…".into() };
+    match (m / 60, m % 60) {
+        (0, m) => format!("About {m} min left"),
+        (h, 0) => format!("About {h} h left"),
+        (h, m) => format!("About {h} h {m} min left"),
+    }
 }
 
 pub trait Battery {
-    fn remaining_minutes(&self, level: f32) -> u32 { nominal_minutes(level) }
+    fn remaining_minutes(&self, _level: f32) -> Option<u32> { None }
     fn capacity(&mut self) -> Result<Vec<f32>, Error>;
     fn status(&mut self) -> Result<Vec<Status>, Error>;
 }

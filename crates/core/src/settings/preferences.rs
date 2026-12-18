@@ -9,7 +9,7 @@ use crate::metadata::TextAlign;
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum Preference {
     Rotation, SleepCover, Sleep, PowerOff, AutoShare,
-    TimeFormat, DateFormat, Keyboard, SystemFont, FontFamily, FontSize, Margin, LineHeight, Alignment,
+    SetTime, TimeFormat, DateFormat, Keyboard, SystemFont, FontFamily, FontSize, Margin, LineHeight, Alignment,
     IgnoreCss, Continuous, Adaptive, Refresh, RefreshInverted, Thumbnails, FirstColumn, SecondColumn,
     StartupImport, UsbImport, AddressBar, NavigationBar, StripWidth, CornerWidth,
     Bind(Binding), ResetBindings,
@@ -24,7 +24,7 @@ impl Preference {
         match self {
             Rotation => "Orientation", SleepCover => "Sleep when cover closes", Sleep => "Sleep after",
             PowerOff => "Power off after sleep", AutoShare => "Connect USB automatically",
-            TimeFormat => "Time format", DateFormat => "Date format", Keyboard => "Keyboard layout",
+            SetTime => "Set time", TimeFormat => "Time format", DateFormat => "Date format", Keyboard => "Keyboard layout",
             SystemFont => "System font", FontFamily => "Reading font", FontSize => "Font size", Margin => "Side margins",
             LineHeight => "Line spacing", Alignment => "Text alignment", IgnoreCss => "Override book styles",
             Continuous => "Continuous PDF paging", Adaptive => "Adaptive refresh", Refresh => "Refresh interval", RefreshInverted => "Dark mode interval",
@@ -64,6 +64,7 @@ impl Preference {
                 Some(RotationLock::Landscape) => "Landscape",
                 _ if crate::device::CURRENT_DEVICE.has_gyroscope() => "Automatic", _ => "Portrait" }.to_string()),
             SleepCover => Value::Bool(s.sleep_cover), Sleep => Value::Number(s.auto_suspend), PowerOff => Value::Number(s.auto_power_off),
+            SetTime => Value::Text(crate::view::clock::now().format(&s.time_format).to_string()),
             AutoShare => Value::Bool(s.auto_share), TimeFormat => Value::Text(s.time_format.clone()), DateFormat => Value::Text(s.date_format.clone()),
             SystemFont => Value::Text(s.system_font.clone()),
             Keyboard => Value::Text(s.keyboard_layout.clone()), FontFamily => Value::Text(s.reader.font_family.clone()),

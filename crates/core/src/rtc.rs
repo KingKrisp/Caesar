@@ -38,7 +38,24 @@ pub struct RtcWkalrm {
     time: RtcTime,
 }
 
+#[cfg(target_arch = "arm")]
+ioctl_write_ptr!(rtc_set_time, b'p', 0x0a, RtcTime);
+
 impl RtcTime {
+    fn from_utc(wt: chrono::DateTime<Utc>) -> Self {
+        RtcTime {
+            tm_sec: wt.second() as libc::c_int,
+            tm_min: wt.minute() as libc::c_int,
+            tm_hour: wt.hour() as libc::c_int,
+            tm_mday: wt.day() as libc::c_int,
+            tm_mon: wt.month0() as libc::c_int,
+            tm_year: (wt.year() - 1900) as libc::c_int,
+            tm_wday: -1,
+            tm_yday: -1,
+            tm_isdst: -1,
+        }
+    }
+
     fn year(&self) -> i32 {
         1900 + self.tm_year as i32
     }
@@ -76,19 +93,16 @@ impl Rtc {
         let rwa = RtcWkalrm {
             enabled: 1,
             pending: 0,
-            time: RtcTime {
-                tm_sec: wt.second() as libc::c_int,
-                tm_min: wt.minute() as libc::c_int,
-                tm_hour: wt.hour() as libc::c_int,
-                tm_mday: wt.day() as libc::c_int,
-                tm_mon: wt.month0() as libc::c_int,
-                tm_year: (wt.year() - 1900) as libc::c_int,
-                tm_wday: -1,
-                tm_yday: -1,
-                tm_isdst: -1,
-            },
+            time: RtcTime::from_utc(wt),
         };
         unsafe { rtc_write_alarm(self.0.as_raw_fd(), &rwa).map_err(|e| e.into()) }
+    }
+
+    #[cfg(target_arch = "arm")]
+    pub fn sync_time(&self) -> Result<(), Error> {
+        let now = RtcTime::from_utc(Utc::now());
+        unsafe { rtc_set_time(self.0.as_raw_fd(), &now)?; }
+        Ok(())
     }
 
     pub fn disable_alarm(&self) -> Result<i32, Error> {

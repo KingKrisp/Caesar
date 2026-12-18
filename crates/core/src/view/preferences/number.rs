@@ -6,12 +6,14 @@ pub(super) struct Range {
     min: f32,
     max: f32,
     integer: bool,
+    clock: bool,
     scale: f32,
 }
 
 pub(super) fn range(p: Preference) -> Option<Range> {
     use Preference::*;
     let (hint, min, max, integer) = match p {
+        SetTime => ("24-hour · HH:MM", 0., 2359., true),
         Refresh | RefreshInverted => ("1–255 pages · 0 for never", 0., 255., true),
         Sleep => ("Minutes up to 1440 · 0 for never", 0., 1440., false),
         PowerOff => ("Days up to 365 · 0 for never", 0., 365., false),
@@ -26,6 +28,7 @@ pub(super) fn range(p: Preference) -> Option<Range> {
         min,
         max,
         integer,
+        clock: p == SetTime,
         scale: if matches!(p, StripWidth | CornerWidth) {
             50.
         } else {
@@ -35,7 +38,21 @@ pub(super) fn range(p: Preference) -> Option<Range> {
 }
 
 impl Range {
+    fn display(self, text: &str) -> String {
+        if self.clock {
+            let digits = format!("{text:–<4}");
+            let mut chars = digits.chars();
+            return format!("{}:{}", chars.by_ref().take(2).collect::<String>(), chars.collect::<String>());
+        }
+        if text.is_empty() { "—".into() } else { text.into() }
+    }
+
     fn parse(self, text: &str) -> Option<f32> {
+        if self.clock {
+            if text.len() != 4 || !text.bytes().all(|b| b.is_ascii_digit()) { return None; }
+            let n = text.parse::<u32>().ok()?;
+            return (n / 100 < 24 && n % 100 < 60).then_some((n / 100 * 60 + n % 100) as f32);
+        }
         let n = text.parse::<f32>().ok()?;
         ((self.min..=self.max).contains(&n) && (!self.integer || n.fract() == 0.))
             .then_some(n / self.scale)
@@ -50,7 +67,9 @@ pub(super) struct Editor {
 
 impl Preferences {
     pub(super) fn begin_input(&mut self, p: Preference, context: &Context) {
-        if let (Some(r), Value::Number(n)) = (range(p), p.current(&context.settings)) {
+        if p == Preference::SetTime {
+            self.editor = Editor { text: super::super::clock::now().format("%H%M").to_string(), replace: true };
+        } else if let (Some(r), Value::Number(n)) = (range(p), p.current(&context.settings)) {
             self.editor = Editor {
                 text: ((n * r.scale * 10000.).round() / 10000.).to_string(),
                 replace: true,
@@ -64,7 +83,18 @@ impl Preferences {
         let e = &mut self.editor;
         if key == 12 {
             if let Some(n) = r.parse(&e.text) {
-                self.apply_value(p, Value::Number(n), hub, rq, context);
+                if r.clock {
+                    let result = super::super::clock::set_time(n as u32, context);
+                    self.choice = None;
+                    self.page = self.return_page;
+                    self.rebuild(rq, context);
+                    hub.send(Event::ClockTick).ok();
+                    if let Err(msg) = result {
+                        self.children.push(Box::new(Notification::new(msg.into(), hub, rq, context)));
+                    }
+                } else {
+                    self.apply_value(p, Value::Number(n), hub, rq, context);
+                }
             }
             return;
         }
@@ -83,7 +113,7 @@ impl Editor {
             if e.replace {
                 e.text.clear();
             }
-            if e.text.len() < 8 {
+            if e.text.len() < (if r.clock { 4 } else { 8 }) {
                 if key < 10 {
                     e.text.push((b'0' + key) as char);
                 } else if !e.text.contains('.') {
@@ -97,11 +127,7 @@ impl Editor {
         e.replace = false;
         // Keep the status bar and all other keys intact between digits.
         let valid = r.parse(&e.text).is_some();
-        let value = if e.text.is_empty() {
-            "—".into()
-        } else {
-            e.text.clone()
-        };
+        let value = r.display(&e.text);
         let mut buttons = children
             .iter_mut()
             .filter_map(|v| v.downcast_mut::<Button>());
@@ -134,11 +160,7 @@ impl Editor {
         let mut field = Button::new(bounds, Event::Back, r.hint.into())
             .list_row(None)
             .disabled(true);
-        field = field.with_value(if input.is_empty() {
-            "—".into()
-        } else {
-            input.clone()
-        });
+        field = field.with_value(r.display(input));
         children.push(Box::new(field));
         for (i, k) in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 11, 12]
             .into_iter()
@@ -296,4 +318,13 @@ impl View for BookPad {
     fn view_id(&self) -> Option<ViewId> {
         Some(self.kind)
     }
+}
+
+#[test]
+fn clock_input() {
+    let r = range(Preference::SetTime).unwrap();
+    assert_eq!(r.parse("0000"), Some(0.));
+    assert_eq!(r.parse("2359"), Some(1439.));
+    assert_eq!(r.display("0930"), "09:30");
+    for bad in ["2400", "1260", "900", ""] { assert_eq!(r.parse(bad), None); }
 }

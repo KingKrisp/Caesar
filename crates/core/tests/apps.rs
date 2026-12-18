@@ -279,6 +279,11 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
             tap(&mut calc, key, &mut context);
         }
         snapshot(&calc, &mut context, &format!("calculator-{}", width));
+        use plato_core::settings::IntermKind;
+        for (kind, name) in [(IntermKind::Suspend, "sleep"), (IntermKind::PowerOff, "off")] {
+            let screen = view::intermission::Intermission::new(rect, kind, &context);
+            snapshot(&screen, &mut context, &format!("{name}-{width}"));
+        }
         let mut bar = rect;
         bar.max.y = bar.min.y + 96;
         let mut search = view::search_bar::SearchBar::new(
@@ -330,6 +335,19 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
         assert_eq!(context.settings.time_format, "%I:%M %p");
         tap(&mut prefs, clock_format, &mut context);
         assert_eq!(context.settings.time_format, "%H:%M");
+        select(&mut prefs, EntryId::SettingsChoose(1), &mut context);
+        for digit in [0, 9, 3, 0] {
+            select(&mut prefs, EntryId::NumberKey(digit), &mut context);
+        }
+        snapshot(&prefs, &mut context, &format!("clock-{width}"));
+        #[cfg(not(target_arch = "arm"))]
+        {
+            use plato_core::settings::preferences::{Preference, Value};
+            select(&mut prefs, EntryId::NumberKey(12), &mut context);
+            assert_eq!(Preference::SetTime.current(&context.settings), Value::Text("09:30".into()));
+        }
+        #[cfg(target_arch = "arm")]
+        dispatch(&mut prefs, Event::Back, &mut context);
         std::env::set_current_dir(&assets).unwrap();
 
         select(&mut prefs, EntryId::SettingsSection(0), &mut context);

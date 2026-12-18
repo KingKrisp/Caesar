@@ -1,5 +1,4 @@
 use std::sync::mpsc;
-use chrono::Local;
 use crate::device::CURRENT_DEVICE;
 use crate::settings::{ButtonScheme, RotationLock};
 use crate::framebuffer::UpdateMode;
@@ -197,15 +196,8 @@ pub fn toggle_battery_menu(view: &mut dyn View, rect: Rectangle, enable: Option<
             Some((status, capacity)) => {
                 let level = capacity[0];
                 let minutes = context.battery.remaining_minutes(level);
-                let estimate = match (minutes / 60, minutes % 60) {
-                    (0, m) => format!("About {m} min left"),
-                    (h, 0) => format!("About {h} h left"),
-                    (h, m) => format!("About {h} h {m} min left"),
-                };
+                let estimate = crate::battery::estimate(status[0], minutes);
                 entries.push(EntryKind::Message(estimate, None));
-                if status[0].is_wired() {
-                    entries.push(EntryKind::Message(format!("{:?}", status[0]), None));
-                }
                 if let Some(cover) = capacity.get(1) {
                     entries.push(EntryKind::Message(format!("Cover {:.0}%", cover), None));
                 }
@@ -232,7 +224,7 @@ pub fn toggle_clock_menu(view: &mut dyn View, rect: Rectangle, enable: Option<bo
         if let Some(false) = enable {
             return;
         }
-        let text = Local::now().format(&context.settings.date_format).to_string();
+        let text = super::clock::now().format(&context.settings.date_format).to_string();
         let entries = vec![EntryKind::Message(text, None)];
         let clock_menu = Menu::new(rect, ViewId::ClockMenu, MenuKind::DropDown, entries, context);
         rq.add(RenderData::new(clock_menu.id(), *clock_menu.rect(), UpdateMode::Gui));
