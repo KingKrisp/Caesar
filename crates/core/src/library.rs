@@ -246,25 +246,27 @@ impl Library {
 
         let home = self.home.clone();
         let scope = self.content_path.clone();
+        // FAT directory timestamps miss in-place edits. Check each candidate once,
+        // then reconcile only unseen fingerprints instead of statting the DB again.
+        let mut seen = FxHashSet::default();
+        let mut complete = true;
         for entry in WalkDir::new(&home).min_depth(1).into_iter()
                              .filter_entry(|e| !e.is_hidden() && in_content_path(scope.as_deref(),
                                  e.path().strip_prefix(&home).unwrap_or(e.path()), e.file_type().is_dir())) {
-            if entry.is_err() {
-                continue;
-            }
-
-            let entry = entry.unwrap();
-            if entry.file_type().is_dir() {
-                continue;
-            }
-
+            let Ok(entry) = entry else { complete = false; continue };
+            if entry.file_type().is_dir() { continue; }
             let path = entry.path();
-            let relat = path.strip_prefix(&self.home)
-                            .unwrap_or(path);
-            let md = entry.metadata().unwrap();
-            let fp = md.fingerprint(self.fat32_epoch).unwrap();
+            let relat = path.strip_prefix(&home).unwrap_or(path);
+            let known = self.paths.get(relat).copied();
+            if known.is_none() && !settings.allowed_kinds.contains(&file_kind(path).unwrap_or_default()) {
+                continue;
+            }
+            let Ok(md) = entry.metadata() else { complete = false; continue };
+            let Ok(fp) = md.fingerprint(self.fat32_epoch) else { complete = false; continue };
+            seen.insert(fp);
+            if known == Some(fp) { continue; }
 
-            // The fp is know: update the path if it changed.
+            // The fingerprint is known: update the path if it changed.
             if self.db.contains_key(&fp) {
                 if relat != self.db[&fp].file.path {
                     println!("Update path for {}: {} → {}.",
@@ -275,7 +277,7 @@ impl Library {
                     self.has_db_changed = true;
                 }
             // The path is known: update the fp.
-            } else if let Some(fp2) = self.paths.get(relat).cloned() {
+            } else if let Some(fp2) = known {
                 println!("Update fingerprint for {}: {} → {}.", relat.display(), fp2, fp);
                 let mut info = self.db.swap_remove(&fp2).unwrap();
                 if settings.sync_metadata && settings.metadata_kinds.contains(&info.file.kind) {
@@ -355,12 +357,17 @@ impl Library {
             }
         }
 
+        // Never interpret an unreadable directory as a batch deletion.
+        if !complete || (seen.len() == self.db.len() && seen.iter().all(|fp| self.db.contains_key(fp))) {
+            return;
+        }
         let home = &self.home;
         let len = self.db.len();
 
         self.db.retain(|fp, info| {
+            if seen.contains(fp) { return true; }
             let path = home.join(&info.file.path);
-            if path.exists() {
+            if path.try_exists().unwrap_or(true) {
                 true
             } else {
                 println!("Remove entry: {}, {}.", fp, info.file.path.display());
@@ -911,6 +918,33 @@ mod scope_tests {
         assert_eq!(fs::read(&history).unwrap(),b"keep history in place");
         assert_eq!(library.home,root.0);
     }
+    #[test]
+    fn import_keeps_unchanged_entries_and_tracks_edits_moves_and_removals() {
+        let root = Temp::new();
+        let mut library = Library::from_settings(&settings(&root.0, LibraryMode::Database)).unwrap();
+        let import = ImportSettings { metadata_kinds: Default::default(),
+            allowed_kinds: ["epub".to_string()].into_iter().collect(), ..Default::default() };
+        let book = root.0.join("Books/book.epub");
+        fs::create_dir_all(book.parent().unwrap()).unwrap();
+        fs::write(&book, b"one").unwrap();
+        library.import(&import);
+        library.db[0].title = "Preserved".into();
+        library.flush();
+        library.import(&import);
+        assert!(!library.has_db_changed);
+        fs::write(&book, b"longer").unwrap();
+        library.import(&import);
+        assert_eq!(library.db[0].file.size, 6);
+        let moved = root.0.join("Books/moved.epub");
+        fs::rename(book, &moved).unwrap();
+        library.import(&import);
+        assert_eq!(library.db[0].file.path, Path::new("Books/moved.epub"));
+        assert_eq!(library.db[0].title, "Preserved");
+        fs::remove_file(moved).unwrap();
+        library.import(&import);
+        assert!(library.db.is_empty());
+    }
+
     #[test]
     fn scope_applies_to_import_and_filesystem_search_and_cannot_escape_home() {
         let root=Temp::new();

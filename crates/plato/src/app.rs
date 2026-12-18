@@ -313,6 +313,7 @@ pub fn run() -> Result<(), Error> {
     }
 
     let mut startup_marker = env::var_os("CAESAR_STARTUP_MARKER").map(std::path::PathBuf::from);
+    let _cpu_policy = crate::cpu::Governor::for_reader();
     while let Ok(evt) = rx.recv() {
         match evt {
             Event::Device(de) => {

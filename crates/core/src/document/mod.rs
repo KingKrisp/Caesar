@@ -93,6 +93,7 @@ pub trait Document: Send+Sync {
     fn images(&mut self, loc: Location) -> Option<(Vec<Boundary>, usize)>;
 
     fn pixmap(&mut self, loc: Location, scale: f32, samples: usize) -> Option<(Pixmap, usize)>;
+    fn enable_layout_cache(&mut self) {}
     fn layout(&mut self, width: u32, height: u32, font_size: f32, dpi: u16);
     fn set_font_family(&mut self, family_name: &str, search_path: &str);
     fn set_margin_width(&mut self, width: i32);

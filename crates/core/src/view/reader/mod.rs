@@ -88,7 +88,8 @@ pub struct Reader {
     contrast: Contrast,
     synthetic: bool,
     page_turns: usize,
-    prefetch: Option<std::sync::mpsc::Sender<(usize, usize, usize)>>,
+    prefetch: Option<std::sync::mpsc::Sender<RenderRequest>>,
+    pending: Arc<Mutex<BTreeMap<usize, Resource>>>,
     reflowable: bool,
     ephemeral: bool,
     finished: bool,
@@ -237,6 +238,44 @@ fn word_separator(lang: &str) -> &'static str {
     }
 }
 
+struct RenderRequest {
+    first: usize,
+    last: usize,
+    cached: Vec<usize>,
+    params: RenderParams,
+    pending: std::sync::Weak<Mutex<BTreeMap<usize, Resource>>>,
+}
+
+struct RenderParams {
+    rect: Rectangle,
+    margin_width: i32,
+    zoom: ZoomMode,
+    margins: Option<CroppingMargins>,
+}
+
+impl RenderParams {
+    fn render(&self, doc: &mut dyn Document, location: usize) -> Resource {
+        let cropping_margin = self.margins.as_ref().map(|c| c.margin(location))
+                                  .cloned().unwrap_or_default();
+        let dims = doc.dims(location).unwrap_or((3.0, 4.0));
+        let screen_margin_width = self.margin_width;
+        let scale = scaling_factor(&self.rect, &cropping_margin, screen_margin_width, dims, self.zoom);
+        if let Some((pixmap, _)) = doc.pixmap(Location::Exact(location), scale, CURRENT_DEVICE.color_samples()) {
+            let frame = rect![(cropping_margin.left * pixmap.width as f32).ceil() as i32,
+                              (cropping_margin.top * pixmap.height as f32).ceil() as i32,
+                              ((1.0 - cropping_margin.right) * pixmap.width as f32).floor() as i32,
+                              ((1.0 - cropping_margin.bottom) * pixmap.height as f32).floor() as i32];
+            Resource { pixmap, frame, scale }
+        } else {
+            let width = (dims.0 as f32 * scale).max(1.0) as u32;
+            let height = (dims.1 as f32 * scale).max(1.0) as u32;
+            let pixmap = Pixmap::empty(width, height, CURRENT_DEVICE.color_samples());
+            let frame = pixmap.rect();
+            Resource { pixmap, frame, scale }
+        }
+    }
+}
+
 impl Reader {
     pub fn new(rect: Rectangle, mut info: Info, hub: &Hub, context: &mut Context) -> Option<Reader> {
         let id = ID_FEEDER.next();
@@ -248,6 +287,7 @@ impl Reader {
             let font_size = info.reader.as_ref().and_then(|r| r.font_size)
                                 .unwrap_or(settings.reader.font_size);
 
+            doc.enable_layout_cache();
             doc.layout(width, height, font_size, CURRENT_DEVICE.dpi);
 
             let margin_width = info.reader.as_ref().and_then(|r| r.margin_width)
@@ -384,7 +424,7 @@ impl Reader {
                 pages_count,
                 view_port,
                 synthetic,
-                page_turns: 0, prefetch: None,
+                page_turns: 0, prefetch: None, pending: Default::default(),
                 contrast,
                 ephemeral: false,
                 reflowable,
@@ -449,7 +489,7 @@ impl Reader {
             pages_count,
             view_port: ViewPort::default(),
             synthetic: true,
-            page_turns: 0, prefetch: None,
+            page_turns: 0, prefetch: None, pending: Default::default(),
             contrast: Contrast::default(),
             ephemeral: true,
             reflowable: true,
@@ -463,26 +503,25 @@ impl Reader {
         }
 
         let mut doc = self.doc.lock().unwrap();
-        let cropping_margin = self.info.reader.as_ref()
-                                  .and_then(|r| r.cropping_margins.as_ref()
-                                                 .map(|c| c.margin(location)))
-                                  .cloned().unwrap_or_default();
-        let dims = doc.dims(location).unwrap_or((3.0, 4.0));
-        let screen_margin_width = self.view_port.margin_width;
-        let scale = scaling_factor(&self.rect, &cropping_margin, screen_margin_width, dims, self.view_port.zoom_mode);
-        if let Some((pixmap, _)) = doc.pixmap(Location::Exact(location), scale, CURRENT_DEVICE.color_samples()) {
-            let frame = rect![(cropping_margin.left * pixmap.width as f32).ceil() as i32,
-                              (cropping_margin.top * pixmap.height as f32).ceil() as i32,
-                              ((1.0 - cropping_margin.right) * pixmap.width as f32).floor() as i32,
-                              ((1.0 - cropping_margin.bottom) * pixmap.height as f32).floor() as i32];
-            self.cache.insert(location, Resource { pixmap, frame, scale });
-        } else {
-            let width = (dims.0 as f32 * scale).max(1.0) as u32;
-            let height = (dims.1 as f32 * scale).max(1.0) as u32;
-            let pixmap = Pixmap::empty(width, height, CURRENT_DEVICE.color_samples());
-            let frame = pixmap.rect();
-            self.cache.insert(location, Resource { pixmap, frame, scale });
+        // The worker publishes before unlocking the document, so an input
+        // arriving mid-render can use the completed pixels without drawing twice.
+        let ready = self.pending.lock().unwrap().remove(&location);
+        let resource = ready.unwrap_or_else(|| self.render_params().render(doc.as_mut(), location));
+        self.cache.insert(location, resource);
+    }
+
+    fn render_params(&self) -> RenderParams {
+        RenderParams {
+            rect: self.rect,
+            margin_width: self.view_port.margin_width,
+            zoom: self.view_port.zoom_mode,
+            margins: self.info.reader.as_ref().and_then(|r| r.cropping_margins.clone()),
         }
+    }
+
+    fn reset_pages(&mut self) {
+        self.pending = Default::default();
+        self.cache.clear();
     }
 
     fn load_text(&mut self, location: usize) {
@@ -1035,7 +1074,7 @@ impl Reader {
         }
     }
 
-    fn update(&mut self, update_mode: Option<UpdateMode>, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
+    fn update(&mut self, update_mode: Option<UpdateMode>, _hub: &Hub, rq: &mut RenderQueue, context: &Context) {
         self.page_turns += 1;
         let update_mode = update_mode.unwrap_or_else(|| {
             let pair = context.settings.reader.refresh_rate.by_kind
@@ -1132,6 +1171,11 @@ impl Reader {
         let first_location = self.chunks.first().map(|c| c.location).unwrap();
         let last_location = self.chunks.last().map(|c| c.location).unwrap();
 
+        // Keep already completed neighbors across a redraw, but retire the
+        // previous request before handing this viewport to the worker.
+        let previous = std::mem::take(&mut self.pending);
+        self.cache.append(&mut previous.lock().unwrap());
+        drop(previous);
         while self.cache.len() > 3 {
             let left_count = self.cache.range(..first_location).count();
             let right_count = self.cache.range(last_location+1..).count();
@@ -1151,26 +1195,41 @@ impl Reader {
            self.view_port.zoom_mode == ZoomMode::FitToWidth {
             // Reuse one sleeping worker per open document. A burst of turns
             // only needs the neighbors of the newest visible range.
+            // Reserve only one neighbor on each side of a single visible page.
+            if first_location == last_location {
+                let left = self.cache.range(..first_location).next_back().map(|(&n,_)| n);
+                let right = self.cache.range(last_location+1..).next().map(|(&n,_)| n);
+                self.cache.retain(|&n,_| n == first_location || Some(n) == left || Some(n) == right);
+            }
+            let request = RenderRequest {
+                first: first_location,
+                last: last_location,
+                cached: self.cache.keys().copied().collect(),
+                params: self.render_params(),
+                pending: Arc::downgrade(&self.pending),
+            };
             let worker = self.prefetch.get_or_insert_with(|| {
-                let (tx, rx) = std::sync::mpsc::channel();
+                let (tx, rx) = std::sync::mpsc::channel::<RenderRequest>();
                 let doc = Arc::downgrade(&self.doc);
-                let hub = hub.clone();
-                let reader = self.id;
                 thread::spawn(move || {
                     while let Ok(request) = rx.recv() {
-                        let (turn, first, last) = rx.try_iter().last().unwrap_or(request);
-                        let Some(doc) = doc.upgrade() else { break };
-                        for target in [Location::Next(last), Location::Previous(first)] {
-                            let resolved = doc.lock().unwrap().resolve_location(target);
-                            if let Some(location) = resolved {
-                                if hub.send(Event::LoadPixmap { reader, turn, location }).is_err() { return; }
+                        let job = rx.try_iter().last().unwrap_or(request);
+                        for target in [Location::Next(job.last), Location::Previous(job.first)] {
+                            let Some(owner) = doc.upgrade() else { return };
+                            let mut doc = owner.lock().unwrap();
+                            if job.pending.strong_count() == 0 { break; }
+                            let Some(location) = doc.resolve_location(target) else { continue };
+                            if job.cached.contains(&location) || job.pending.strong_count() == 0 { continue; }
+                            let resource = job.params.render(doc.as_mut(), location);
+                            if let Some(slot) = job.pending.upgrade() {
+                                slot.lock().unwrap().insert(location, resource);
                             }
                         }
                     }
                 });
                 tx
             });
-            worker.send((self.page_turns, first_location, last_location)).ok();
+            worker.send(request).ok();
         }
     }
 
@@ -2180,7 +2239,7 @@ impl Reader {
     }
 
     fn set_font_size(&mut self, font_size: f32, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        if Arc::strong_count(&self.doc) > 1 {
+        if self.search.as_ref().is_some_and(|s| s.running.load(AtomicOrdering::Relaxed)) {
             return;
         }
 
@@ -2206,7 +2265,7 @@ impl Reader {
             }
         }
 
-        self.cache.clear();
+        self.reset_pages();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_tool_bar(rq, context);
@@ -2214,7 +2273,7 @@ impl Reader {
     }
 
     fn set_text_align(&mut self, text_align: TextAlign, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        if Arc::strong_count(&self.doc) > 1 {
+        if self.search.as_ref().is_some_and(|s| s.running.load(AtomicOrdering::Relaxed)) {
             return;
         }
 
@@ -2237,7 +2296,7 @@ impl Reader {
             }
         }
 
-        self.cache.clear();
+        self.reset_pages();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_tool_bar(rq, context);
@@ -2245,7 +2304,7 @@ impl Reader {
     }
 
     fn set_font_family(&mut self, font_family: &str, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        if Arc::strong_count(&self.doc) > 1 {
+        if self.search.as_ref().is_some_and(|s| s.running.load(AtomicOrdering::Relaxed)) {
             return;
         }
 
@@ -2274,7 +2333,7 @@ impl Reader {
             }
         }
 
-        self.cache.clear();
+        self.reset_pages();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_tool_bar(rq, context);
@@ -2282,7 +2341,7 @@ impl Reader {
     }
 
     fn set_line_height(&mut self, line_height: f32, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        if Arc::strong_count(&self.doc) > 1 {
+        if self.search.as_ref().is_some_and(|s| s.running.load(AtomicOrdering::Relaxed)) {
             return;
         }
 
@@ -2305,7 +2364,7 @@ impl Reader {
             }
         }
 
-        self.cache.clear();
+        self.reset_pages();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_tool_bar(rq, context);
@@ -2313,7 +2372,7 @@ impl Reader {
     }
 
     fn set_margin_width(&mut self, width: i32, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        if Arc::strong_count(&self.doc) > 1 {
+        if self.search.as_ref().is_some_and(|s| s.running.load(AtomicOrdering::Relaxed)) {
             return;
         }
 
@@ -2357,7 +2416,7 @@ impl Reader {
         }
 
         self.text.clear();
-        self.cache.clear();
+        self.reset_pages();
         self.update(None, hub, rq, context);
         self.update_tool_bar(rq, context);
         self.update_bottom_bar(rq);
@@ -2412,7 +2471,7 @@ impl Reader {
         if reset_page_offset {
             self.view_port.page_offset = pt!(0, 0);
         }
-        self.cache.clear();
+        self.reset_pages();
         self.update(None, hub, rq, context);
     }
 
@@ -2455,7 +2514,7 @@ impl Reader {
                 *c.margin_mut(index) = margin.clone();
             }
         }
-        self.cache.clear();
+        self.reset_pages();
         self.update(None, hub, rq, context);
     }
 
@@ -3358,12 +3417,6 @@ impl View for Reader {
                 self.update(Some(mode), hub, rq, context);
                 true
             },
-            Event::LoadPixmap { reader, turn, location } => {
-                if reader == self.id && turn == self.page_turns {
-                    self.load_pixmap(location);
-                }
-                true
-            },
             Event::Submit(ViewId::GoToPageInput, ref text) => {
                 let re = Regex::new(r#"^([-+'])?(.+)$"#).unwrap();
                 if let Some(caps) = re.captures(text) {
@@ -3855,7 +3908,7 @@ impl View for Reader {
                 if let Some(r) = self.info.reader.as_mut() {
                     r.cropping_margins = None;
                 }
-                self.cache.clear();
+                self.reset_pages();
                 self.update(None, hub, rq, context);
                 true
             },
@@ -4216,7 +4269,7 @@ impl View for Reader {
             self.text.clear();
         }
 
-        self.cache.clear();
+        self.reset_pages();
         self.update(Some(UpdateMode::Full), hub, rq, context);
     }
 

@@ -1,3 +1,4 @@
+pub(crate) mod window;
 use std::io::Read;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,11 @@ pub struct EpubDocument {
     spine: Vec<Chunk>,
     cache: FxHashMap<usize, Vec<Page>>,
     ignore_document_css: bool,
+    section: Option<window::Section>,
+    bounds: FxHashMap<usize,(bool,bool)>,
+    font_key: String,
+    source_stamp: Option<(u64, std::time::SystemTime)>,
+    persist: bool,
 }
 
 #[derive(Debug)]
@@ -57,6 +63,7 @@ unsafe impl Sync for EpubDocument {}
 impl EpubDocument {
     pub fn new<P: AsRef<Path>>(path: P) -> Result<EpubDocument, Error> {
         let file = File::open(path)?;
+        let source_stamp = file.metadata().ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
         let mut archive = ZipArchive::new(file)?;
 
         let opf_path = {
@@ -124,7 +131,14 @@ impl EpubDocument {
             spine,
             cache: FxHashMap::default(),
             ignore_document_css: false,
+            section: None, bounds: Default::default(), font_key: String::new(), persist: false, source_stamp,
         })
+    }
+
+    fn clear_layout(&mut self) {
+        self.cache.clear();
+        self.bounds.clear();
+        self.section = None;
     }
 
     fn offset(&self, index: usize) -> usize {
@@ -255,9 +269,15 @@ impl EpubDocument {
 
     #[inline]
     fn page_index(&mut self, offset: usize, index: usize, start_offset: usize) -> Option<usize> {
-        if !self.cache.contains_key(&index) {
-            let display_list = self.build_display_list(index, start_offset);
-            self.cache.insert(index, display_list);
+        let (partial, more) = self.bounds.get(&index).copied().unwrap_or_default();
+        let covered = self.cache.get(&index).is_some_and(|pages| {
+            let at = |i| pages.get(i).and_then(|p: &Page| p.first()).map(DrawCommand::offset);
+            (!partial || at(2).is_some_and(|n| offset >= n)) &&
+            (!more || at(pages.len().saturating_sub(2)).is_some_and(|n| offset < n))
+        });
+        if !covered {
+            let pages = self.build_display_list(index, start_offset, offset, false);
+            self.cache.insert(index, pages);
         }
         self.cache.get(&index).map(|display_list| {
             if display_list.len() < 2 || display_list[1].first().map(|dc| offset < dc.offset()) == Some(true) {
@@ -311,7 +331,7 @@ impl EpubDocument {
         }
     }
 
-    fn build_display_list(&mut self, index: usize, start_offset: usize) -> Vec<Page> {
+    fn parse_section(&mut self, index: usize) -> window::Section {
         let mut text = String::new();
         let mut spine_dir = PathBuf::default();
 
@@ -366,14 +386,53 @@ impl EpubDocument {
             stylesheet.append(&mut inner_css, true);
         }
 
-        let mut display_list = Vec::new();
+        let key = if self.persist && self.spine[index].size >= 32768 {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ("layout-v2", self.source_stamp, self.offset(index), &text, self.language(), &self.font_key,
+             self.ignore_document_css, self.engine.dims, self.engine.dpi).hash(&mut h);
+            format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?}", self.engine.margin,
+                self.engine.text_align, self.engine.font_size, self.engine.line_height,
+                self.engine.hyphen_penalty, self.engine.stretch_tolerance, stylesheet).hash(&mut h);
+            for name in ["fonts","hyphenation-patterns"] {
+                fs::metadata(name).and_then(|m|m.modified()).ok().hash(&mut h);
+            }
+            Some(h.finish())
+        } else { None };
+        window::Section::new(index, root, stylesheet, key)
+    }
 
-        if let Some(body) = root.root().find("body") {
+    fn build_display_list(&mut self, index: usize, start_offset: usize, target: usize, restart: bool) -> Vec<Page> {
+        let mut section = match self.section.take() {
+            Some(s) if s.index == index => s,
+            other => {
+                self.section = other;
+                self.parse_section(index)
+            }
+        };
+        let spine_dir = Path::new(&self.spine[index].path).parent().unwrap_or(Path::new("")).to_owned();
+        let mut display_list = Vec::new();
+        let mut window = section.window(target, restart);
+        // Continue the previous batch without reshaping the overlapping pages.
+        // Keep a short history so that a back turn is still cheap.
+        if !restart {
+            if let (Some(w), Some((cp, tail)), Some(old)) =
+                (&mut window, section.tail.take(), self.cache.get_mut(&index)) {
+                if old.len() >= 5 && old[old.len()-2][0].offset() <= target &&
+                    w.resume.map_or(true, |r| r.offset <= cp.offset) {
+                    w.resume = Some(cp);
+                    w.carry = old.split_off(old.len()-5);
+                    w.carry.push(tail);
+                }
+            }
+        }
+        let partial = window.as_ref().is_some_and(|w| w.resume.is_some());
+        let mut more = false;
+        if let Some(body) = section.tree.root().find("body") {
             let mut rect = self.engine.rect();
             rect.shrink(&self.engine.margin);
-
             let language = self.language().or_else(|| {
-                root.root().find("html")
+                section.tree.root().find("html")
                     .and_then(|html| html.attribute("xml:lang"))
                     .map(String::from)
             });
@@ -391,6 +450,7 @@ impl EpubDocument {
 
             let loop_context = LoopContext::default();
             let mut draw_state = DrawState {
+                window: window.take(),
                 position: rect.min,
                 .. Default::default()
             };
@@ -403,17 +463,28 @@ impl EpubDocument {
 
             display_list.push(Vec::new());
 
-            self.engine.build_display_list(body, &style, &loop_context, &stylesheet, &root_data, &mut self.archive, &mut draw_state, &mut display_list);
+            self.engine.build_display_list(body, &style, &loop_context, &section.styles, &root_data, &mut self.archive, &mut draw_state, &mut display_list);
 
+            let body_offset = body.offset();
+            if let Some(w) = draw_state.window {
+                section.tail = w.stop.map(|cp| (cp, display_list.pop().unwrap()));
+                more = section.tail.is_some();
+                section.record(w.points);
+            }
             display_list.retain(|page| !page.is_empty());
 
             if display_list.is_empty() {
-                display_list.push(vec![DrawCommand::Marker(start_offset + body.offset())]);
+                display_list.push(vec![DrawCommand::Marker(start_offset + body_offset)]);
             }
         } else {
             display_list.push(vec![DrawCommand::Marker(start_offset)]);
         }
 
+        if section.parent.is_some() { self.section = Some(section); }
+        if partial && !display_list.get(2).and_then(|p|p.first()).is_some_and(|c| c.offset() <= target) {
+            return self.build_display_list(index, start_offset, target, true);
+        }
+        self.bounds.insert(index, (partial, more));
         display_list
     }
 
@@ -733,10 +804,7 @@ impl Document for EpubDocument {
                         return None;
                     }
                     let (index, start_offset) = (index - 1, start_offset - self.spine[index-1].size);
-                    if !self.cache.contains_key(&index) {
-                        let display_list = self.build_display_list(index, start_offset);
-                        self.cache.insert(index, display_list);
-                    }
+                    self.page_index(start_offset + self.spine[index].size - 1, index, start_offset)?;
                     self.cache.get(&index)
                         .and_then(|display_list| display_list.last().and_then(|page| page.first()).map(DrawCommand::offset))
                 }
@@ -751,10 +819,7 @@ impl Document for EpubDocument {
                         return None;
                     }
                     let (index, start_offset) = (index + 1, start_offset + self.spine[index].size);
-                    if !self.cache.contains_key(&index) {
-                        let display_list = self.build_display_list(index, start_offset);
-                        self.cache.insert(index, display_list);
-                    }
+                    self.page_index(start_offset, index, start_offset)?;
                     self.cache.get(&index)
                         .and_then(|display_list| display_list.first().and_then(|page| page.first()).map(|dc| dc.offset()))
                 }
@@ -872,44 +937,47 @@ impl Document for EpubDocument {
         Some((pixmap, offset))
     }
 
+    fn enable_layout_cache(&mut self) { self.persist = true; }
+
     fn layout(&mut self, width: u32, height: u32, font_size: f32, dpi: u16) {
         self.engine.layout(width, height, font_size, dpi);
-        self.cache.clear();
+        self.clear_layout();
     }
 
     fn set_text_align(&mut self, text_align: TextAlign) {
         self.engine.set_text_align(text_align);
-        self.cache.clear();
+        self.clear_layout();
     }
 
     fn set_font_family(&mut self, family_name: &str, search_path: &str) {
+        self.font_key = format!("{family_name}:{search_path}:{:?}", fs::metadata(search_path).and_then(|m|m.modified()));
         self.engine.set_font_family(family_name, search_path);
-        self.cache.clear();
+        self.clear_layout();
     }
 
     fn set_margin_width(&mut self, width: i32) {
         self.engine.set_margin_width(width);
-        self.cache.clear();
+        self.clear_layout();
     }
 
     fn set_line_height(&mut self, line_height: f32) {
         self.engine.set_line_height(line_height);
-        self.cache.clear();
+        self.clear_layout();
     }
 
     fn set_hyphen_penalty(&mut self, hyphen_penalty: i32) {
         self.engine.set_hyphen_penalty(hyphen_penalty);
-        self.cache.clear();
+        self.clear_layout();
     }
 
     fn set_stretch_tolerance(&mut self, stretch_tolerance: f32) {
         self.engine.set_stretch_tolerance(stretch_tolerance);
-        self.cache.clear();
+        self.clear_layout();
     }
 
     fn set_ignore_document_css(&mut self, ignore: bool) {
         self.ignore_document_css = ignore;
-        self.cache.clear();
+        self.clear_layout();
     }
 
     fn title(&self) -> Option<String> {

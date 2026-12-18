@@ -108,3 +108,24 @@ LLD places ARM unwind information between the two tables and the old loader
 segfaults before `main`. The script also prepares a separate link-only copy of
 MuPDF with corrected symbol bindings for LLD. The runtime libraries in `libs/`
 remain untouched and are the ones to distribute to the reader.
+
+### Checking long EPUB sections
+
+With the Mac library paths above, run
+`cargo run --release -p plato-core --example epub_bench -- /path/to/book.epub`.
+The harness prints page offsets and pixel hashes to stdout, checks reverse
+navigation and reports timings to stderr. Pass a second argument with an offset
+to measure a direct reopen. Compare hashes with the same fonts, stylesheets,
+hardware architecture and page dimensions. Keep personal EPUBs outside Git.
+
+Long flows of paragraphs use a bounded window of layout commands. The reader
+saves sparse paragraph positions in `.layout-cache` on close or reflow, capped at
+64 files of up to 64 KiB each. The cache contains no book text or page images.
+It can be removed while Caesar is closed. Increment the layout key version when
+changing line breaking or checkpoint semantics.
+
+On Kobo, Caesar selects the kernel's ondemand governor only when the current
+policy is performance, the clock has a variable range and ondemand is available.
+It leaves frequency limits unchanged and restores performance on normal exit
+if the policy is still ondemand. Run the policy test on a Mac with
+`rustc --edition=2021 --test crates/plato/src/cpu.rs -o target/cpu-tests && target/cpu-tests`.

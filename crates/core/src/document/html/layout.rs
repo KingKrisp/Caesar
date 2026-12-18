@@ -21,6 +21,7 @@ pub struct RootData {
 
 #[derive(Debug, Clone)]
 pub struct DrawState {
+    pub(crate) window: Option<crate::document::epub::window::Window>,
     pub position: Point,
     pub floats: FxHashMap<usize, Vec<Rectangle>>,
     pub prefix: Option<String>,
@@ -33,6 +34,7 @@ pub struct DrawState {
 impl Default for DrawState {
     fn default() -> Self {
         DrawState {
+            window: None,
             position: Point::default(),
             floats: FxHashMap::default(),
             prefix: None,

@@ -47,9 +47,9 @@ pub struct Engine {
     // The fonts used for each CSS font family.
     fonts: Option<Fonts>,
     // The penalty for lines ending with a hyphen.
-    hyphen_penalty: i32,
+    pub(crate) hyphen_penalty: i32,
     // The stretching/shrinking allowed for word spaces.
-    stretch_tolerance: f32,
+    pub(crate) stretch_tolerance: f32,
     // Page margins in pixels.
     pub margin: Edge,
     // Font size in points.
@@ -435,6 +435,54 @@ impl Engine {
                     let mut index = 0;
 
                     while let Some(child) = iter.next() {
+                        if let Some(w) = &mut draw_state.window {
+                            if w.stop.is_some() { break; }
+                            // Avoid decoding earlier images when resuming in a nested section.
+                            if w.resume.is_some() && node.offset() < w.parent &&
+                                iter.peek().is_some_and(|next| next.offset() <= w.parent) {
+                                index += 1;
+                                inner_loop_context.is_first = false;
+                                continue;
+                            }
+                            if node.offset() == w.parent && style.height == 0 {
+                                let offset = root_data.start_offset + child.offset();
+                                if let Some(cp) = w.resume {
+                                    if offset < cp.offset {
+                                        index += 1;
+                                        continue;
+                                    }
+                                    w.resume = None;
+                                    display_list.clear();
+                                    if w.carry.is_empty() {
+                                        display_list.push(vec![DrawCommand::Marker(offset)]);
+                                    } else {
+                                        display_list.append(&mut w.carry);
+                                        w.last = display_list.len();
+                                    }
+                                    draw_state.position = root_data.rect.min;
+                                    draw_state.position.y = cp.y;
+                                    draw_state.floats.clear();
+                                    inner_loop_context.sibling_style.margin.bottom = cp.margin;
+                                    inner_loop_context.is_first = false;
+                                }
+                                let count = display_list.len();
+                                if index > 0 && child.tag_name() == Some("p")
+                                    && !draw_state.floats.contains_key(&(count-1)) {
+                                    let cp = crate::document::epub::window::Checkpoint {
+                                        offset, y: draw_state.position.y,
+                                        margin: inner_loop_context.sibling_style.margin.bottom,
+                                    };
+                                    if count >= w.last + 3 && index % 4 == 0 {
+                                        w.points.push(cp);
+                                        w.last = count;
+                                    }
+                                    if count >= 8 && display_list[count-8].first().is_some_and(|dc| dc.offset() > w.target) {
+                                        w.stop = Some(cp);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         if iter.peek().is_none() {
                             inner_loop_context.is_last = true;
                         }

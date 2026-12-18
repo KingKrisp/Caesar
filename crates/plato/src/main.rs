@@ -1,3 +1,4 @@
+mod cpu;
 mod app;
 
 use plato_core::anyhow::Error;
