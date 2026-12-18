@@ -1,3 +1,4 @@
+mod policy;
 mod tool_bar;
 mod bottom_bar;
 mod results_bar;
@@ -87,6 +88,8 @@ pub struct Reader {
     view_port: ViewPort,
     contrast: Contrast,
     synthetic: bool,
+    last_view: Option<(usize, Point)>,
+    pace: policy::Pace,
     page_turns: usize,
     prefetch: Option<std::sync::mpsc::Sender<RenderRequest>>,
     pending: Arc<Mutex<BTreeMap<usize, Resource>>>,
@@ -239,6 +242,8 @@ fn word_separator(lang: &str) -> &'static str {
 }
 
 struct RenderRequest {
+    forward: bool,
+    depth: usize,
     first: usize,
     last: usize,
     cached: Vec<usize>,
@@ -424,7 +429,7 @@ impl Reader {
                 pages_count,
                 view_port,
                 synthetic,
-                page_turns: 0, prefetch: None, pending: Default::default(),
+                last_view: None, pace: Default::default(), page_turns: 0, prefetch: None, pending: Default::default(),
                 contrast,
                 ephemeral: false,
                 reflowable,
@@ -489,7 +494,7 @@ impl Reader {
             pages_count,
             view_port: ViewPort::default(),
             synthetic: true,
-            page_turns: 0, prefetch: None, pending: Default::default(),
+            last_view: None, pace: Default::default(), page_turns: 0, prefetch: None, pending: Default::default(),
             contrast: Contrast::default(),
             ephemeral: true,
             reflowable: true,
@@ -522,6 +527,7 @@ impl Reader {
     fn reset_pages(&mut self) {
         self.pending = Default::default();
         self.cache.clear();
+        self.pace = Default::default();
     }
 
     fn load_text(&mut self, location: usize) {
@@ -538,6 +544,8 @@ impl Reader {
     }
 
     fn go_to_page(&mut self, location: usize, record: bool, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
+        self.pace = Default::default();
+        self.pending = Default::default();
         let loc = {
             let mut doc = self.doc.lock().unwrap();
             doc.resolve_location(Location::Exact(location))
@@ -889,6 +897,7 @@ impl Reader {
                     s.current_page = s.highlights.range(..=location).count().saturating_sub(1);
                 }
 
+                self.pace.turn(dir);
                 self.current_page = location;
                 self.selection = None;
                 self.state = State::Idle;
@@ -1075,19 +1084,6 @@ impl Reader {
     }
 
     fn update(&mut self, update_mode: Option<UpdateMode>, _hub: &Hub, rq: &mut RenderQueue, context: &Context) {
-        self.page_turns += 1;
-        let update_mode = update_mode.unwrap_or_else(|| {
-            let pair = context.settings.reader.refresh_rate.by_kind
-                                       .get(&self.info.file.kind)
-                                       .unwrap_or_else(|| &context.settings.reader.refresh_rate.global);
-            let refresh_rate = if context.fb.inverted() { pair.inverted } else { pair.regular };
-            if refresh_rate == 0 || self.page_turns % (refresh_rate as usize) != 0 {
-                UpdateMode::Partial
-            } else {
-                UpdateMode::Full
-            }
-        });
-
         self.chunks.clear();
         let mut location = self.current_page;
         let smw = self.view_port.margin_width;
@@ -1167,6 +1163,20 @@ impl Reader {
             },
         }
 
+        let position = (self.current_page, self.view_port.page_offset);
+        let moved = self.last_view.replace(position) != Some(position);
+        let update_mode = match update_mode {
+            Some(UpdateMode::Full) => { self.page_turns = 0; UpdateMode::Full },
+            Some(mode) => mode,
+            None if !moved => UpdateMode::Partial,
+            None => {
+                let rates = &context.settings.reader.refresh_rate;
+                let pair = rates.by_kind.get(&self.info.file.kind).unwrap_or(&rates.global);
+                let interval = if context.fb.inverted() { pair.inverted } else { pair.regular };
+                let pixels = self.cache.get(&self.current_page).map_or(&[][..], |r| r.pixmap.data());
+                policy::refresh(&mut self.page_turns, interval, rates.adaptive, pixels)
+            },
+        };
         rq.add(RenderData::new(self.id, self.rect, update_mode));
         let first_location = self.chunks.first().map(|c| c.location).unwrap();
         let last_location = self.chunks.last().map(|c| c.location).unwrap();
@@ -1176,32 +1186,22 @@ impl Reader {
         let previous = std::mem::take(&mut self.pending);
         self.cache.append(&mut previous.lock().unwrap());
         drop(previous);
-        while self.cache.len() > 3 {
-            let left_count = self.cache.range(..first_location).count();
-            let right_count = self.cache.range(last_location+1..).count();
-            if left_count + right_count == 0 { break; }
-            let extremum = if left_count >= right_count {
-                self.cache.keys().next().cloned().unwrap()
-            } else {
-                self.cache.keys().next_back().cloned().unwrap()
-            };
-            self.cache.remove(&extremum);
-        }
+        let small = first_location == last_location && self.cache.get(&first_location)
+            .is_some_and(|r| r.pixmap.data().len() <= 2 * 1024 * 1024);
+        let (forward, depth) = self.pace.plan(small);
+        let (left, right) = if forward { (1, depth) } else { (depth, 1) };
+        let low = self.cache.range(..first_location).rev().take(left).last()
+            .map_or(first_location, |(&n,_)| n);
+        let high = self.cache.range(last_location+1..).take(right).last()
+            .map_or(last_location, |(&n,_)| n);
+        self.cache.retain(|&n,_| (low..=high).contains(&n));
 
         self.update_annotations();
         self.update_noninverted_regions(context.fb.inverted());
 
-        if self.view_port.zoom_mode == ZoomMode::FitToPage ||
-           self.view_port.zoom_mode == ZoomMode::FitToWidth {
-            // Reuse one sleeping worker per open document. A burst of turns
-            // only needs the neighbors of the newest visible range.
-            // Reserve only one neighbor on each side of a single visible page.
-            if first_location == last_location {
-                let left = self.cache.range(..first_location).next_back().map(|(&n,_)| n);
-                let right = self.cache.range(last_location+1..).next().map(|(&n,_)| n);
-                self.cache.retain(|&n,_| n == first_location || Some(n) == left || Some(n) == right);
-            }
+        if matches!(self.view_port.zoom_mode, ZoomMode::FitToPage | ZoomMode::FitToWidth) {
             let request = RenderRequest {
+                forward, depth,
                 first: first_location,
                 last: last_location,
                 cached: self.cache.keys().copied().collect(),
@@ -1214,13 +1214,18 @@ impl Reader {
                 thread::spawn(move || {
                     while let Ok(request) = rx.recv() {
                         let job = rx.try_iter().last().unwrap_or(request);
-                        for target in [Location::Next(job.last), Location::Previous(job.first)] {
+                        let (mut low, mut high) = (job.first, job.last);
+                        for step in 0..=job.depth {
+                            let forward = if step == 1 { !job.forward } else { job.forward };
+                            let target = if forward { Location::Next(high) } else { Location::Previous(low) };
                             let Some(owner) = doc.upgrade() else { return };
                             let mut doc = owner.lock().unwrap();
                             if job.pending.strong_count() == 0 { break; }
                             let Some(location) = doc.resolve_location(target) else { continue };
+                            if forward { high = location; } else { low = location; }
                             if job.cached.contains(&location) || job.pending.strong_count() == 0 { continue; }
                             let resource = job.params.render(doc.as_mut(), location);
+                            if step == 2 && resource.pixmap.data().len() > 2 * 1024 * 1024 { continue; }
                             if let Some(slot) = job.pending.upgrade() {
                                 slot.lock().unwrap().insert(location, resource);
                             }

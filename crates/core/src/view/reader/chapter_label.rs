@@ -74,7 +74,17 @@ impl View for ChapterLabel {
             let mut pt = pt!(self.rect.min.x + dx, self.rect.max.y - dy);
             font.render(fb, BLACK, &title_plan, pt);
             pt.x += title_plan.width;
-            font.render(fb, BLACK, &progress_plan, pt);
+            font.render(fb, crate::color::GRAY04, &progress_plan, pt);
+            let h = (padding / 4).max(2);
+            let x = self.rect.min.x + padding;
+            let y = self.rect.max.y - padding;
+            let track = rect![x, y, x + max_width, y + h];
+            let radius = crate::geom::CornerSpec::Uniform(h / 2);
+            fb.draw_rounded_rectangle(&track, &radius, crate::color::GRAY12);
+            let fill = (max_width as f32 * self.progress.clamp(0., 1.)) as i32;
+            if fill >= h {
+                fb.draw_rounded_rectangle(&rect![x, y, x + fill, y + h], &radius, BLACK);
+            }
         }
     }
 

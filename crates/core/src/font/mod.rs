@@ -71,15 +71,15 @@ lazy_static! {
         let size = ((FONT_SIZES[2] as f32 * ratio) as u32).clamp(FONT_SIZES[1],
                                                                  FONT_SIZES[2]);
         Style {
-            family: Family::Serif,
-            variant: Variant::ITALIC,
+            family: Family::SansSerif,
+            variant: Variant::BOLD,
             size,
         }
     };
 }
 
 pub const MD_AUTHOR: Style = Style {
-    family: Family::Serif,
+    family: Family::SansSerif,
     variant: Variant::REGULAR,
     size: FONT_SIZES[1],
 };

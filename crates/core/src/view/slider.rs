@@ -3,13 +3,13 @@ use crate::unit::scale_by_dpi;
 use crate::framebuffer::{Framebuffer, UpdateMode};
 use crate::input::{DeviceEvent, FingerStatus};
 use super::{View, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData, SliderId, THICKNESS_SMALL};
-use crate::color::{BLACK, WHITE, PROGRESS_VALUE, PROGRESS_FULL, PROGRESS_EMPTY};
+use crate::color::{BLACK, WHITE, PROGRESS_VALUE};
 use crate::font::{Fonts, font_from_style, SLIDER_VALUE};
 use crate::geom::{Rectangle, BorderSpec, CornerSpec, halves};
 use crate::context::Context;
 
-const PROGRESS_HEIGHT: f32 = 7.0;
-const BUTTON_DIAMETER: f32 = 46.0;
+const PROGRESS_HEIGHT: f32 = 12.0;
+const BUTTON_DIAMETER: f32 = 52.0;
 
 pub struct Slider {
     id: Id,
@@ -115,10 +115,10 @@ impl View for Slider {
 
         fb.draw_rounded_rectangle_with_border(&rect,
                                               &CornerSpec::Uniform(small_mini_radius),
-                                              &BorderSpec { thickness: border_thickness,
+                                              &BorderSpec { thickness: 0,
                                                             color: BLACK },
-                                              &|x, _| if x < x_offset { PROGRESS_FULL }
-                                                      else { PROGRESS_EMPTY });
+                                              &|x, _| if x < x_offset { BLACK }
+                                                      else { crate::color::GRAY12 });
 
         let (small_padding, big_padding) = halves(self.rect.height() as i32 - button_diameter);
         let rect = rect![x_offset - small_radius, self.rect.min.y + small_padding,

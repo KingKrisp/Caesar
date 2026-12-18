@@ -259,23 +259,6 @@ pub fn run() -> Result<(), Error> {
         }
     });
 
-    // One wakeup for the clock, idle timer and visible battery indicator.
-    let tick = tx.clone();
-    thread::spawn(move || {
-        let mut minutes = 0;
-        loop {
-            thread::sleep(CLOCK_REFRESH_INTERVAL);
-            if tick.send(Event::MightSuspend).is_err() { break; }
-            tick.send(Event::ClockTick).ok();
-            minutes += 1;
-            if minutes == 5 {
-                tick.send(Event::CheckBattery).ok();
-                tick.send(Event::BatteryTick).ok();
-                minutes = 0;
-            }
-        }
-    });
-
     context.fb.set_inverted(context.settings.inverted);
 
     enforce_offline(&mut context);
@@ -314,7 +297,32 @@ pub fn run() -> Result<(), Error> {
 
     let mut startup_marker = env::var_os("CAESAR_STARTUP_MARKER").map(std::path::PathBuf::from);
     let _cpu_policy = crate::cpu::Governor::for_reader();
-    while let Ok(evt) = rx.recv() {
+    use plato_core::view::has_widget;
+    let mut deadline = std::time::Instant::now() + CLOCK_REFRESH_INTERVAL;
+    let mut minutes = 0;
+    loop {
+        // A fixed deadline keeps continuous input from delaying maintenance.
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            deadline = now + CLOCK_REFRESH_INTERVAL;
+            if context.settings.auto_suspend > 0.0 { tx.send(Event::MightSuspend).ok(); }
+            minutes += 1;
+            if minutes == 5 {
+                tx.send(Event::CheckBattery).ok();
+                if has_widget::<plato_core::view::battery::Battery>(view.as_ref()) {
+                    tx.send(Event::BatteryTick).ok();
+                }
+                minutes = 0;
+            }
+            if has_widget::<plato_core::view::clock::Clock>(view.as_ref()) {
+                tx.send(Event::ClockTick).ok();
+            }
+        }
+        let evt = match rx.recv_timeout(deadline.saturating_duration_since(now)) {
+            Ok(event) => event,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match evt {
             Event::Device(de) => {
                 if matches!(de, DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) {

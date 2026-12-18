@@ -1,4 +1,5 @@
 mod system_info;
+mod number;
 use std::path::Path;
 use crate::color::WHITE;
 use crate::context::Context;
@@ -82,10 +83,7 @@ pub struct Preferences {
     section_page: usize,
     return_page: usize,
     choice_page: usize,
-}
-
-fn numbers(values: &[f32]) -> Vec<(String, Value)> {
-    values.iter().map(|v| (v.to_string(), Value::Number(*v))).collect()
+    editor: number::Editor,
 }
 
 fn texts(values: &[&str]) -> Vec<(String, Value)> {
@@ -106,7 +104,7 @@ impl Preferences {
         context.settings.inverted = context.fb.inverted();
         let mut view = Self { info, id: ID_FEEDER.next(), rect, children: Vec::new(),
             section: None, group: None, choice: None, action_group: None,
-            page: 0, pages: 0, section_page: 0, return_page: 0, choice_page: 0 };
+            page: 0, pages: 0, section_page: 0, return_page: 0, editor: Default::default(), choice_page: 0 };
         view.rebuild(rq, context);
         view
     }
@@ -114,7 +112,7 @@ impl Preferences {
     fn items(&self) -> Vec<Preference> {
         use Preference::*;
         match self.section {
-            Some(0) => vec![SystemFont, Rotation, Refresh, RefreshInverted],
+            Some(0) => vec![SystemFont, Rotation, Refresh, RefreshInverted, Adaptive],
             Some(1) => vec![Sleep, SleepCover, PowerOff],
             Some(6) => vec![TimeFormat, DateFormat, Keyboard, AutoShare],
             Some(2) => vec![FontFamily, FontSize, Margin, LineHeight, Alignment, IgnoreCss, Continuous],
@@ -132,12 +130,11 @@ impl Preferences {
     fn options(&self, preference: Preference, context: &Context) -> Vec<(String, Value)> {
         use Preference::*;
         match preference {
-            SleepCover | AutoShare | IgnoreCss | Continuous | Thumbnails |
+            Sleep | PowerOff | FontSize | Margin | LineHeight | Refresh | RefreshInverted | StripWidth | CornerWidth => Vec::new(),
+            Adaptive | SleepCover | AutoShare | IgnoreCss | Continuous | Thumbnails |
             StartupImport | UsbImport | AddressBar | NavigationBar => vec![("Off".into(), Value::Bool(false)), ("On".into(), Value::Bool(true))],
             Rotation => if CURRENT_DEVICE.has_gyroscope() { texts(&["Automatic", "Portrait", "Landscape"]) }
                         else { texts(&["Portrait", "Landscape"]) },
-            Sleep => numbers(&[0., 1., 2., 5., 10., 15., 30., 60.]),
-            PowerOff => numbers(&[0., 1., 3., 7., 14.]),
             TimeFormat => vec![("24-hour".into(), Value::Text("%H:%M".into())), ("12-hour".into(), Value::Text("%I:%M %p".into()))],
             DateFormat => vec![("Long date".into(), Value::Text("%A, %B %-d, %Y".into())),
                               ("YYYY-MM-DD".into(), Value::Text("%Y-%m-%d".into())), ("DD/MM/YYYY".into(), Value::Text("%d/%m/%Y".into()))],
@@ -153,14 +150,9 @@ impl Preferences {
                 names.insert(context.settings.reader.font_family.clone());
                 names.into_iter().map(|v| (v.clone(), Value::Text(v))).collect()
             },
-            FontSize => numbers(&[6., 7., 8., 9., 10., 11., 12., 13., 14., 16., 18., 20., 24., 28., 32.]),
-            Margin => numbers(&[0., 2., 4., 6., 8., 10., 12., 16., 20.]),
-            LineHeight => numbers(&[1., 1.1, 1.2, 1.3, 1.4, 1.5, 1.75, 2.]),
             Alignment => texts(&["Left", "Justify", "Center", "Right"]),
-            Refresh | RefreshInverted => numbers(&[0., 1., 2., 4., 6., 8., 10., 16., 32.]),
             FirstColumn => texts(&["Title and author", "File name"]),
             SecondColumn => texts(&["Progress", "Year"]),
-            StripWidth | CornerWidth => numbers(&[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]),
             Bind(binding) => {
                 let actions: Vec<_> = if binding.is_global() {
                     Action::ALL.iter().copied().filter(|action| action.is_global()).collect()
@@ -262,6 +254,12 @@ impl Preferences {
             Event::Back, title.to_string(), context)));
 
         let mut y = rect.min.y + 2 * bar;
+        if let Some(range) = self.choice.and_then(number::range) {
+            self.pages = 1;
+            self.keypad(range, y, bar);
+            rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
+            return;
+        }
         let rows = if self.info { system_info::rows(context) } else { self.rows(context) };
         let available = rect.max.y - y;
         // Avoid a second page when a small reduction keeps every target comfortably tappable.
@@ -374,6 +372,7 @@ impl View for Preferences {
                         let (_, value) = options.into_iter().nth(next).unwrap();
                         self.apply_value(preference, value, _hub, rq, context);
                     } else {
+                        self.begin_input(preference, context);
                         self.choice = Some(preference);
                         self.return_page = self.page;
                         self.page = 0;
@@ -382,6 +381,7 @@ impl View for Preferences {
                 }
                 true
             },
+            Event::Select(EntryId::NumberKey(k)) => { self.key(k, _hub, rq, context); true },
             Event::Select(EntryId::SettingsApply(index)) => { self.choose(index, _hub, rq, context); true },
             Event::Back if self.action_group.is_some() => {
                 self.action_group = None; self.page = self.choice_page; self.rebuild(rq, context); true

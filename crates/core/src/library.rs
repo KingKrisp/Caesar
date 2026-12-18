@@ -887,8 +887,10 @@ mod scope_tests {
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("caesar-library-{}-{}", std::process::id(),
-                Local::now().timestamp_nanos_opt().unwrap()));
+            // Parallel tests can observe the same clock tick on macOS.
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!("caesar-library-{}-{}-{}", std::process::id(),
+                Local::now().timestamp_nanos_opt().unwrap(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
             fs::create_dir_all(&root).unwrap(); Self(root)
         }
     }

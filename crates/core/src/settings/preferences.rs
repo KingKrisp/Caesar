@@ -10,7 +10,7 @@ use crate::metadata::TextAlign;
 pub enum Preference {
     Rotation, SleepCover, Sleep, PowerOff, AutoShare,
     TimeFormat, DateFormat, Keyboard, SystemFont, FontFamily, FontSize, Margin, LineHeight, Alignment,
-    IgnoreCss, Continuous, Refresh, RefreshInverted, Thumbnails, FirstColumn, SecondColumn,
+    IgnoreCss, Continuous, Adaptive, Refresh, RefreshInverted, Thumbnails, FirstColumn, SecondColumn,
     StartupImport, UsbImport, AddressBar, NavigationBar, StripWidth, CornerWidth,
     Bind(Binding), ResetBindings,
 }
@@ -27,7 +27,7 @@ impl Preference {
             TimeFormat => "Time format", DateFormat => "Date format", Keyboard => "Keyboard layout",
             SystemFont => "System font", FontFamily => "Reading font", FontSize => "Font size", Margin => "Side margins",
             LineHeight => "Line spacing", Alignment => "Text alignment", IgnoreCss => "Override book styles",
-            Continuous => "Continuous PDF paging", Refresh => "Screen refresh", RefreshInverted => "Refresh in dark mode",
+            Continuous => "Continuous PDF paging", Adaptive => "Adaptive refresh", Refresh => "Screen refresh", RefreshInverted => "Refresh in dark mode",
             Thumbnails => "Book covers", FirstColumn => "Book labels", SecondColumn => "Book details",
             StartupImport => "Scan for books at startup", UsbImport => "Scan after USB disconnects", AddressBar => "Folder path",
             NavigationBar => "Folder navigation", StripWidth => "Edge touch area",
@@ -37,7 +37,7 @@ impl Preference {
 
     pub fn value_label(self, value: &Value) -> String {
         use Preference::*;
-        let number = |v: f32| { let s = format!("{:.1}", v); s.strip_suffix(".0").unwrap_or(&s).to_string() };
+        let number = |v: f32| { ((v * 10000.).round() / 10000.).to_string() };
         if let Value::Number(v) = value {
             let n = number(*v);
             return match self {
@@ -70,6 +70,7 @@ impl Preference {
             FontSize => Value::Number(s.reader.font_size), Margin => Value::Number(s.reader.margin_width as f32),
             LineHeight => Value::Number(s.reader.line_height), Alignment => Value::Text(s.reader.text_align.to_string()),
             IgnoreCss => Value::Bool(s.reader.ignore_document_css), Continuous => Value::Bool(s.reader.continuous_fit_to_width),
+            Adaptive => Value::Bool(s.reader.refresh_rate.adaptive),
             Refresh => Value::Number(s.reader.refresh_rate.global.regular as f32),
             RefreshInverted => Value::Number(s.reader.refresh_rate.global.inverted as f32),
             Thumbnails => Value::Bool(s.libraries[s.selected_library].thumbnail_previews),
@@ -96,6 +97,7 @@ pub fn apply(settings: &mut Settings, preference: Preference, value: &Value) -> 
     use Preference::*;
     use Value::*;
     match (preference, value) {
+        (Adaptive, Bool(v)) => settings.reader.refresh_rate.adaptive = *v,
         (SleepCover, Bool(v)) => settings.sleep_cover = *v,
         (AutoShare, Bool(v)) => settings.auto_share = *v,
         (IgnoreCss, Bool(v)) => settings.reader.ignore_document_css = *v,
@@ -110,8 +112,8 @@ pub fn apply(settings: &mut Settings, preference: Preference, value: &Value) -> 
         (FontSize, Number(v)) if v.is_finite() && (5.0..=40.0).contains(v) => settings.reader.font_size = *v,
         (Margin, Number(v)) if v.is_finite() && (0.0..=30.0).contains(v) => settings.reader.margin_width = *v as i32,
         (LineHeight, Number(v)) if v.is_finite() && (0.8..=3.0).contains(v) => settings.reader.line_height = *v,
-        (Refresh, Number(v)) if v.is_finite() && (0.0..=32.0).contains(v) => settings.reader.refresh_rate.global.regular = *v as u8,
-        (RefreshInverted, Number(v)) if v.is_finite() && (0.0..=32.0).contains(v) => settings.reader.refresh_rate.global.inverted = *v as u8,
+        (Refresh, Number(v)) if v.is_finite() && v.fract() == 0. && (0.0..=255.0).contains(v) => settings.reader.refresh_rate.global.regular = *v as u8,
+        (RefreshInverted, Number(v)) if v.is_finite() && v.fract() == 0. && (0.0..=255.0).contains(v) => settings.reader.refresh_rate.global.inverted = *v as u8,
         (StripWidth, Number(v)) if v.is_finite() && (0.1..=0.9).contains(v) => settings.reader.strip_width = *v,
         (CornerWidth, Number(v)) if v.is_finite() && (0.1..=0.9).contains(v) => settings.reader.corner_width = *v,
         (Keyboard, Text(v)) if !v.is_empty() => settings.keyboard_layout = v.clone(),
@@ -187,7 +189,7 @@ mod tests {
     fn rejects_invalid_values_without_changing_preferences() {
         let mut settings = Settings::default();
         let original = toml::to_string(&settings).unwrap();
-        for (preference, value) in [(Preference::Refresh, Value::Number(101.)),
+        for (preference, value) in [(Preference::Refresh, Value::Number(256.)),
             (Preference::Refresh, Value::Number(f32::NAN)), (Preference::Sleep, Value::Number(-1.)),
             (Preference::CornerWidth, Value::Number(1.)), (Preference::FontSize, Value::Number(0.)),
             (Preference::Rotation, Value::Text("invalid".into())),
@@ -200,9 +202,9 @@ mod tests {
     #[test]
     fn settings_and_bindings_survive_immediate_save_and_reload() {
         let mut settings = Settings::default();
-        assert_eq!(settings.system_font, "Noto Serif");
+        assert_eq!(settings.system_font, "Noto Sans");
         let reading_font = settings.reader.font_family.clone();
-        apply(&mut settings, Preference::SystemFont, &Value::Text("Noto Sans".into())).unwrap();
+        apply(&mut settings, Preference::SystemFont, &Value::Text("Noto Serif".into())).unwrap();
         apply(&mut settings, Preference::SleepCover, &Value::Bool(false)).unwrap();
         apply(&mut settings, Preference::Sleep, &Value::Number(5.)).unwrap();
         apply(&mut settings, Preference::Bind(Binding::TapEast), &Value::Action(Action::Disabled)).unwrap();
@@ -212,7 +214,7 @@ mod tests {
         fs::write(&path, "old settings").unwrap();
         save(&settings, &path).unwrap();
         let loaded: Settings = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(loaded.system_font, "Noto Sans");
+        assert_eq!(loaded.system_font, "Noto Serif");
         assert_eq!(loaded.reader.font_family, reading_font);
         assert!(!loaded.sleep_cover);
         assert_eq!(loaded.auto_suspend, 5.);

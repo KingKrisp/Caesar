@@ -316,7 +316,31 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
         select(&mut prefs, EntryId::SettingsChoose(2), &mut context);
         assert_eq!(context.settings.reader.refresh_rate.global.regular, 8);
         snapshot(&prefs, &mut context, &format!("refresh-{}", width));
+        std::env::set_current_dir(&root).unwrap();
+        for index in [1, 3, 13] {
+            let pos = button_center(&prefs, index);
+            tap(&mut prefs, pos, &mut context);
+        }
+        assert_eq!(context.settings.reader.refresh_rate.global.regular, 13);
+        select(&mut prefs, EntryId::SettingsChoose(4), &mut context);
+        let saved: Settings = toml::from_str(&std::fs::read_to_string("Settings.toml").unwrap()).unwrap();
+        assert!(saved.reader.refresh_rate.adaptive);
+        assert_eq!(saved.reader.refresh_rate.global.regular, 13);
+        snapshot(&prefs, &mut context, &format!("adaptive-{}", width));
+        select(&mut prefs, EntryId::SettingsChoose(3), &mut context);
+        for k in [2, 5, 6, 12] { select(&mut prefs, EntryId::NumberKey(k), &mut context); }
+        assert_eq!(context.settings.reader.refresh_rate.global.inverted, 2);
+        for k in [10, 1, 6, 12] { select(&mut prefs, EntryId::NumberKey(k), &mut context); }
+        assert_eq!(context.settings.reader.refresh_rate.global.inverted, 16);
+        select(&mut prefs, EntryId::SettingsSection(2), &mut context);
+        select(&mut prefs, EntryId::SettingsChoose(3), &mut context);
+        for k in [1, 10, 3, 5, 12] { select(&mut prefs, EntryId::NumberKey(k), &mut context); }
+        assert_eq!(context.settings.reader.line_height, 1.35);
+        select(&mut prefs, EntryId::SettingsSection(1), &mut context);
+        select(&mut prefs, EntryId::SettingsChoose(0), &mut context);
+        snapshot(&prefs, &mut context, &format!("minutes-{}", width));
         dispatch(&mut prefs, Event::Back, &mut context);
+        std::env::set_current_dir(&assets).unwrap();
         dispatch(&mut prefs, Event::Back, &mut context);
 
         select(&mut prefs, EntryId::SettingsSection(4), &mut context);

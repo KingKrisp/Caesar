@@ -317,6 +317,7 @@ pub struct HomeSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct RefreshRateSettings {
+    pub adaptive: bool,
     #[serde(flatten)]
     pub global: RefreshRatePair,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
@@ -419,6 +420,7 @@ pub enum WestStripAction {
 impl Default for RefreshRateSettings {
     fn default() -> Self {
         RefreshRateSettings {
+            adaptive: false,
             global: RefreshRatePair { regular: 8, inverted: 2 },
             by_kind: HashMap::new(),
         }
@@ -500,7 +502,7 @@ impl Default for BatterySettings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            system_font: "Noto Serif".into(),
+            system_font: "Noto Sans".into(),
             selected_library: 0,
             libraries: vec![
                 LibrarySettings {

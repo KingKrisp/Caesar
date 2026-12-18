@@ -86,7 +86,9 @@ impl View for LibraryLabel {
 
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
         let dpi = CURRENT_DEVICE.dpi;
-        let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
+        let mut style = crate::font::MD_KIND;
+        style.size = NORMAL_STYLE.size;
+        let font = font_from_style(fonts, &style, dpi);
         let padding = font.em() as i32 / 2;
         let max_width = self.rect.width().saturating_sub(2 * padding as u32) as i32;
         let mut plan = font.plan(&self.text(false), None, None);

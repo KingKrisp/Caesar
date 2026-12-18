@@ -100,14 +100,12 @@ impl View for Label {
         let (align, color) = match self.typography {
             Typography::PanelTitle => {
                 style = crate::font::MD_KIND;
-                style.size = 630;
+                style.size = 690;
                 (Align::Left(0), crate::color::BLACK)
             },
             Typography::Heading => {
-                let rule = rect![self.rect.min.x, self.rect.min.y, self.rect.max.x, self.rect.min.y+2];
-                fb.draw_rectangle(&rule, crate::color::BLACK);
                 style = crate::font::MD_KIND;
-                style.size = 710;
+                style.size = 830;
                 (Align::Left(inset), crate::color::BLACK)
             },
             Typography::Caption => {

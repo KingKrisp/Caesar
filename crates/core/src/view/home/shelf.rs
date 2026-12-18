@@ -11,7 +11,7 @@ use crate::document::open;
 use crate::framebuffer::{Framebuffer, UpdateMode};
 use crate::settings::{FirstColumn, SecondColumn};
 use crate::geom::{Rectangle, Dir, CycleDir, halves};
-use crate::color::{WHITE, SEPARATOR_NORMAL};
+use crate::color::WHITE;
 use crate::gesture::GestureEvent;
 use crate::unit::scale_by_dpi;
 use crate::metadata::Info;
@@ -64,15 +64,29 @@ impl Shelf {
         self.thumbnail_previews = thumbnail_previews;
     }
 
-    pub fn update(&mut self, metadata: &[Info], hub: &Hub, rq: &mut RenderQueue, context: &Context) {
+    pub fn update(&mut self, metadata: &[Info], recent: Option<&[Info]>, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
         self.children.clear();
         let dpi = CURRENT_DEVICE.dpi;
         let big_height = scale_by_dpi(BIG_BAR_HEIGHT, dpi) as i32;
         let thickness = scale_by_dpi(THICKNESS_MEDIUM, dpi) as i32;
         let (small_thickness, big_thickness) = halves(thickness);
         let max_lines = ((self.rect.height() as i32 + thickness) / big_height) as usize;
-        let book_heights = divide(self.rect.height() as i32, max_lines as i32);
         let mut y_pos = self.rect.min.y;
+        // Keep the sort order and page indices intact. Compact shelves need
+        // all their height for books, so omit the shortcut there.
+        if max_lines >= 4 {
+            if let Some(book) = recent.unwrap_or_default().iter()
+                .filter(|info| matches!(info.status(), crate::metadata::Status::Reading(_)))
+                .max_by_key(|info| info.reader.as_ref().map(|r| r.opened)) {
+                let bottom = y_pos + big_height * 3 / 5;
+                let bounds = rect![self.rect.min.x, y_pos, self.rect.max.x, bottom];
+                let button = crate::view::button::Button::new(bounds, Event::Open(Box::new(book.clone())),
+                    "Continue reading".into()).list_row(Some("angle-right-small")).with_value(book.title());
+                self.children.push(Box::new(button));
+                y_pos = bottom;
+            }
+        }
+        let book_heights = divide(self.rect.max.y - y_pos, max_lines as i32);
         let th = big_height;
         let tw = 3 * th / 4;
         self.preview_batch = Arc::new(());
@@ -106,7 +120,7 @@ impl Shelf {
             if index < max_lines - 1 {
                 let separator = Filler::new(rect![self.rect.min.x, y_max,
                                                   self.rect.max.x, y_max + thickness],
-                                            SEPARATOR_NORMAL);
+                                            WHITE);
                 self.children.push(Box::new(separator) as Box<dyn View>);
             }
 

@@ -53,6 +53,11 @@ impl Button {
         rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
     }
 
+    pub(super) fn set_value(&mut self, value: String, rq: &mut RenderQueue) {
+        self.value = Some(value);
+        rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
+    }
+
     pub fn list_row(mut self, mark: Option<&'static str>) -> Self {
         self.appearance = Appearance::Row(mark);
         self
@@ -76,10 +81,14 @@ impl Button {
         let r = self.rect;
         let left = r.min.x + inset;
         let mut right = r.max.x - inset;
-        let ink = if self.active { WHITE } else { BLACK };
-        fb.draw_rectangle(&r, if self.active { BLACK } else { WHITE });
-        let line = scale_by_dpi(2.0, dpi) as i32;
-        fb.draw_rectangle(&rect![left, r.max.y-line, right, r.max.y], GRAY11);
+        let highlighted = self.active != matches!(self.event, Event::Open(_));
+        let ink = if highlighted { WHITE } else { BLACK };
+        fb.draw_rectangle(&r, WHITE);
+        let pad = (r.height() as i32 / 17).max(2);
+        let card = rect![r.min.x + gap, r.min.y + pad, r.max.x - gap, r.max.y - pad];
+        let radius = (r.height() as i32 / 4).min(gap);
+        fb.draw_rounded_rectangle(&card, &CornerSpec::Uniform(radius),
+            if highlighted { BLACK } else { crate::color::GRAY14 });
         if let Some(name) = mark {
             let icon = &super::icon::ICONS_PIXMAPS[name];
             let p = pt!(right - icon.width as i32, r.min.y + (r.height() as i32 - icon.height as i32)/2);
@@ -89,6 +98,19 @@ impl Button {
         let font = font_from_style(fonts, &NORMAL_STYLE, dpi);
         let y = r.max.y - (r.height() as i32 - font.x_heights.0 as i32)/2;
         if let Some(value) = &self.value {
+            if mark.is_none() && !self.disabled && matches!(value.as_str(), "On" | "Off") {
+                let h = r.height() as i32 / 5;
+                let cy = r.center().y;
+                let on = value == "On";
+                let track = rect![right-4*h,cy-h,right,cy+h];
+                fb.draw_rounded_rectangle(&track, &CornerSpec::Uniform(h),
+                    if on { ink } else { GRAY11 });
+                let x = if on { right-h } else { right-3*h };
+                fb.draw_disk(pt!(x,cy), h*3/4, if on && self.active { BLACK } else { WHITE });
+                let plan = font.plan(&self.text, Some(right-4*h-gap-left), None);
+                font.render(fb, ink, &plan, pt!(left,y));
+                return;
+            }
             if mark.is_none() && !self.disabled {
                 right -= super::icon::ICONS_PIXMAPS["angle-right-small"].width as i32 + gap;
             }
@@ -97,7 +119,7 @@ impl Button {
             let limit = (room - label.width).max(room * 2 / 5);
             let plan = font.plan(value, Some(limit), None);
             right -= plan.width;
-            font.render(fb, if self.active { WHITE } else { GRAY04 }, &plan, pt!(right, y));
+            font.render(fb, if highlighted { WHITE } else { GRAY04 }, &plan, pt!(right, y));
             right -= gap;
             if let Some(fraction) = self.meter {
                 let start = left + label.width.max(room / 4) + gap;
@@ -184,11 +206,11 @@ impl View for Button {
         if matches!(self.appearance, Appearance::CalculatorKey) {
             use crate::color::{BLACK, WHITE, GRAY12, GRAY14};
             let number = self.text == "." || self.text.parse::<u8>().is_ok();
-            let (paper,ink) = if self.active != (self.text == "=") { (BLACK, WHITE) }
+            let (paper,ink) = if self.active != (matches!(self.text.as_str(), "=" | "Save")) { (BLACK, WHITE) }
                 else if number { (WHITE, BLACK) }
                 else if matches!(self.text.as_str(), "+"|"−"|"×"|"÷"|"DEG"|"RAD") { (GRAY12,BLACK) }
                 else { (GRAY14, BLACK) };
-            let radius = scale_by_dpi(16.,dpi) as i32;
+            let radius = scale_by_dpi(23.,dpi) as i32;
             fb.draw_rounded_rectangle_with_border(&self.rect,&CornerSpec::Uniform(radius),
                 &BorderSpec { thickness: if number { 2 } else { 0 }, color: GRAY12 },&paper);
             let mut style = NORMAL_STYLE;

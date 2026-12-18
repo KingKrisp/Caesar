@@ -76,8 +76,8 @@ pub const THICKNESS_LARGE: f32 = 3.0;
 
 // Border radii in pixels, at 300 DPI.
 pub const BORDER_RADIUS_SMALL: f32 = 6.0;
-pub const BORDER_RADIUS_MEDIUM: f32 = 9.0;
-pub const BORDER_RADIUS_LARGE: f32 = 12.0;
+pub const BORDER_RADIUS_MEDIUM: f32 = 22.0;
+pub const BORDER_RADIUS_LARGE: f32 = 26.0;
 
 // Big and small bar heights in pixels, at 300 DPI.
 // On the *Aura ONE*, the height is exactly `2 * sb + 10 * bb`.
@@ -136,6 +136,11 @@ pub trait View: Downcast {
 }
 
 impl_downcast!(View);
+
+/// Skip periodic UI events when the reader has hidden its status bar.
+pub fn has_widget<T: View>(view: &dyn View) -> bool {
+    view.is::<T>() || view.children().iter().any(|child| has_widget::<T>(child.as_ref()))
+}
 
 impl Debug for Box<dyn View> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -604,6 +609,7 @@ pub enum EntryId {
     SettingsGroup(usize),
     SettingsActions(usize),
     SettingsChoose(usize),
+    NumberKey(u8),
     SettingsApply(usize),
     Reboot,
     Quit,

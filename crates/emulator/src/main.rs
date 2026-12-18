@@ -214,14 +214,6 @@ fn main() -> Result<(), Error> {
     let tx2 = tx.clone();
     thread::spawn(move || parse_gesture_events(&ry, &tx2));
 
-    let tx3 = tx.clone();
-    thread::spawn(move || {
-        loop {
-            thread::sleep(CLOCK_REFRESH_INTERVAL);
-            tx3.send(Event::ClockTick).ok();
-        }
-    });
-
     let mut history: Vec<Box<dyn View>> = Vec::new();
     let mut rq = RenderQueue::new();
     let mut view: Box<dyn View> = Box::new(Home::new(context.fb.rect(), &tx,
@@ -259,7 +251,22 @@ fn main() -> Result<(), Error> {
     });
     // Paint the startup screen before blocking for the first event.
     process_render_queue(view.as_ref(), &mut rq, &mut context, &mut updating);
-    'outer: while let Ok(evt) = rx.recv() {
+    use plato_core::view::has_widget;
+    let mut deadline = std::time::Instant::now() + CLOCK_REFRESH_INTERVAL;
+    'outer: loop {
+        // A fixed deadline keeps continuous input from delaying maintenance.
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            deadline = now + CLOCK_REFRESH_INTERVAL;
+            if has_widget::<plato_core::view::clock::Clock>(view.as_ref()) {
+                tx.send(Event::ClockTick).ok();
+            }
+        }
+        let evt = match rx.recv_timeout(deadline.saturating_duration_since(now)) {
+            Ok(event) => event,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if let Event::SimulatorInput(line) = evt {
             if line == "quit" { break 'outer; }
             let fields: Vec<_> = line.split_whitespace().collect();

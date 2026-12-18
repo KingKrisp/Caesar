@@ -99,7 +99,12 @@ impl View for Book {
             TEXT_NORMAL
         };
 
-        fb.draw_rectangle(&self.rect, scheme[0]);
+        fb.draw_rectangle(&self.rect, crate::color::WHITE);
+        let inset = scale_by_dpi(12., dpi) as i32;
+        let r = self.rect;
+        let card = rect![r.min.x+inset,r.min.y+inset/2,r.max.x-inset,r.max.y-inset/2];
+        fb.draw_rounded_rectangle(&card, &crate::geom::CornerSpec::Uniform(2*inset),
+            if self.active { scheme[0] } else { crate::color::GRAY14 });
 
         let (title, author) = if self.first_column == FirstColumn::TitleAndAuthor {
             (self.info.title(), self.info.author.as_str())
@@ -164,7 +169,7 @@ impl View for Book {
             let font = font_from_style(fonts, &MD_AUTHOR, dpi);
             let plan = font.plan(author, Some(width), None);
             let pt = pt!(start_x, self.rect.max.y - baseline);
-            font.render(fb, scheme[1], &plan, pt);
+            font.render(fb, if self.active { scheme[1] } else { crate::color::GRAY04 }, &plan, pt);
             plan.width
         };
 
