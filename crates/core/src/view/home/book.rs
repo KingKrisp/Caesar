@@ -107,7 +107,7 @@ impl View for Book {
             if self.active { scheme[0] } else { crate::color::GRAY14 });
 
         let (title, author) = if self.first_column == FirstColumn::TitleAndAuthor {
-            (self.info.title(), self.info.author.as_str())
+            (self.info.shelf_title(), self.info.author.as_str())
         } else {
             let filename = self.info.file.path.file_stem()
                                .map(|v| v.to_string_lossy().into_owned())
@@ -167,41 +167,45 @@ impl View for Book {
         // Author
         let author_width = {
             let font = font_from_style(fonts, &MD_AUTHOR, dpi);
-            let plan = font.plan(author, Some(width), None);
-            let pt = pt!(start_x, self.rect.max.y - baseline);
-            font.render(fb, if self.active { scheme[1] } else { crate::color::GRAY04 }, &plan, pt);
-            plan.width
+            let y = self.rect.max.y - baseline;
+            let color = if self.active { scheme[1] } else { crate::color::GRAY04 };
+            let mut x = start_x;
+            let series = self.info.series.trim();
+            if self.first_column == FirstColumn::TitleAndAuthor && !series.is_empty() {
+                // Reserve the book number before shortening either name.
+                let number = self.info.number.trim();
+                let suffix = if number.is_empty() {
+                    String::new()
+                } else {
+                    format!(", Book {}", number.strip_suffix(".0").unwrap_or(number))
+                };
+                let end = font.plan(suffix, Some(width / 3), None);
+                let separator = if author.is_empty() { "" } else { "  ·  " };
+                let dot = font.plan(separator, None, None);
+                let available = (width - end.width - dot.width).max(0);
+                let mut name = font.plan(series, Some(available), None);
+                let limit = (available - name.width).max(available / 2);
+                let byline = font.plan(author, Some(limit), None);
+                if name.width > available - byline.width {
+                    font.crop_right(&mut name, available - byline.width);
+                }
+                for part in [&byline, &dot, &name, &end] {
+                    font.render(fb, color, part, pt!(x, y));
+                    x += part.width;
+                }
+            } else {
+                let plan = font.plan(author, Some(width), None);
+                font.render(fb, color, &plan, pt!(x, y));
+                x += plan.width;
+            }
+            x - start_x
         };
 
         // Title
         {
             let font = font_from_style(fonts, &MD_TITLE, dpi);
-            let mut plan = font.plan(&title, None, None);
-            let mut title_lines = 1;
-
-            if plan.width > width {
-                let available = width - author_width;
-                if available > 3 * padding {
-                    let (index, usable_width) = font.cut_point(&plan, width);
-                    let leftover = plan.width - usable_width;
-                    if leftover > 2 * padding {
-                        let mut plan2 = plan.split_off(index, usable_width);
-                        let max_width = available - if author_width > 0 { padding } else { 0 };
-                        font.trim_left(&mut plan2);
-                        font.crop_right(&mut plan2, max_width);
-                        let pt = pt!(self.rect.min.x + first_width - small_half_padding - plan2.width,
-                                     self.rect.max.y - baseline);
-                        font.render(fb, scheme[1], &plan2, pt);
-                        title_lines += 1;
-                    } else {
-                        font.crop_right(&mut plan, width);
-                    }
-                } else {
-                    font.crop_right(&mut plan, width);
-                }
-            }
-
-            let dy = if author_width == 0 && title_lines == 1 {
+            let plan = font.plan(&title, Some(width), None);
+            let dy = if author_width == 0 {
                 (self.rect.height() as i32 - x_height) / 2 + x_height
             } else {
                 baseline + x_height

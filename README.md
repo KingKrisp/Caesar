@@ -4,11 +4,11 @@ An offline fork of [Plato](https://github.com/baskerville/plato) for Kobo e-read
 
 | Library | Reading controls | Settings |
 | :---: | :---: | :---: |
-| ![Library with Continue reading](artworks/caesar-library.png) | ![In-book controls](artworks/caesar-reader.png) | ![Settings](artworks/caesar-settings.png) |
+| ![Library sorted by date opened](artworks/caesar-library.png) | ![In-book controls](artworks/caesar-reader.png) | ![Settings](artworks/caesar-settings.png) |
 
 ## Changes from Plato
 
-- Resume your last unfinished book without changing the library sort order.
+- Sort by **Date Opened** to keep recent books at the top. Series and book numbers appear beside the author.
 - Tap the center of a book to change its layout, search or jump to a page.
 - Customize taps, holds, swipes and shortcuts in **Settings → Controls**.
 - Edit frontlight presets, typography and touch zones on the reader.

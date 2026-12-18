@@ -166,7 +166,7 @@ impl Home {
         let index_lower = current_page * max_lines;
         let index_upper = (index_lower + max_lines).min(visible_books.len());
 
-        shelf.update(&visible_books[index_lower..index_upper], Some(&visible_books), hub, &mut RenderQueue::new(), context);
+        shelf.update(&visible_books[index_lower..index_upper], hub, &mut RenderQueue::new(), context);
 
         children.push(Box::new(shelf) as Box<dyn View>);
 
@@ -396,8 +396,7 @@ impl Home {
         let index_lower = self.current_page * max_lines;
         let index_upper = (index_lower + max_lines).min(self.visible_books.len());
 
-        let recent = (index_lower == 0 && self.query.is_none()).then_some(self.visible_books.as_slice());
-        shelf.update(&self.visible_books[index_lower..index_upper], recent, hub, rq, context);
+        shelf.update(&self.visible_books[index_lower..index_upper], hub, rq, context);
     }
 
     fn update_top_bar(&mut self, search_visible: bool, rq: &mut RenderQueue) {

@@ -1,18 +1,12 @@
+use super::{Bus, Event, Hub, Id, RenderData, RenderQueue, View, ViewId, ID_FEEDER};
+use crate::color::{BLACK, GRAY04, WHITE};
+use crate::context::Context;
 use crate::device::CURRENT_DEVICE;
+use crate::font::{font_from_style, Fonts, MD_KIND};
 use crate::framebuffer::{Framebuffer, UpdateMode};
-use crate::geom::{Rectangle, BorderSpec, CornerSpec};
-use crate::color::{BLACK, WHITE, BATTERY_FILL};
-use super::{View, ViewId, Event, Hub, Bus, Id, ID_FEEDER, RenderQueue, RenderData};
-use super::{THICKNESS_LARGE, THICKNESS_MEDIUM, BORDER_RADIUS_SMALL};
+use crate::geom::{BorderSpec, CornerSpec, Rectangle};
 use crate::gesture::GestureEvent;
 use crate::unit::scale_by_dpi;
-use crate::font::{Fonts, MD_SIZE, font_from_style};
-use crate::context::Context;
-
-const BUMP_HEIGHT: f32 = 5.0 * THICKNESS_LARGE;
-const BUMP_WIDTH: f32 = 4.0 * THICKNESS_LARGE;
-const BATTERY_HEIGHT: f32 = 11.0 * THICKNESS_LARGE;
-const BATTERY_WIDTH: f32 = 2.0 * BATTERY_HEIGHT;
 
 pub struct Battery {
     id: Id,
@@ -42,16 +36,23 @@ impl Battery {
 }
 
 impl View for Battery {
-    fn handle_event(&mut self, evt: &Event, _hub: &Hub, bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
+    fn handle_event(
+        &mut self,
+        evt: &Event,
+        _hub: &Hub,
+        bus: &mut Bus,
+        rq: &mut RenderQueue,
+        context: &mut Context,
+    ) -> bool {
         match *evt {
             Event::BatteryTick => {
                 self.update(rq, context);
                 true
-            },
+            }
             Event::Gesture(GestureEvent::Tap(center)) if self.rect.includes(center) => {
                 bus.push_back(Event::ToggleNear(ViewId::BatteryMenu, self.rect));
                 true
-            },
+            }
             _ => false,
         }
     }
@@ -59,58 +60,60 @@ impl View for Battery {
     fn render(&self, fb: &mut dyn Framebuffer, _rect: Rectangle, fonts: &mut Fonts) {
         let dpi = CURRENT_DEVICE.dpi;
 
-        let border_radius = scale_by_dpi(BORDER_RADIUS_SMALL, dpi) as i32;
-        let border_thickness = scale_by_dpi(THICKNESS_LARGE, dpi) as i32;
-
-        let batt_width = scale_by_dpi(BATTERY_WIDTH, dpi) as i32;
-        let batt_height = scale_by_dpi(BATTERY_HEIGHT, dpi) as i32;
-
-        let bump_width = scale_by_dpi(BUMP_WIDTH, dpi) as i32;
-        let bump_height = scale_by_dpi(BUMP_HEIGHT, dpi) as i32;
-
-        let edge_width = scale_by_dpi(THICKNESS_MEDIUM, dpi) as i32;
-
-        let dx = (self.rect.width() as i32 - (batt_width + bump_width - border_thickness)) / 2;
-        let dy = (self.rect.height() as i32 - batt_height) / 2;
-
-        let mut pt = self.rect.min + pt!(dx, dy);
-        let batt_rect = rect![pt, pt + pt!(batt_width, batt_height)];
-
+        let center = self.rect.center();
+        let u = |v| scale_by_dpi(v, dpi) as i32;
+        let h = u(38.).min(self.rect.height() as i32 / 2);
+        let w = h * 2;
+        let stroke = u(3.).max(1);
+        let gap = u(12.);
+        let cap = u(5.);
+        let pct = self.capacity.clamp(0., 100.).round() as i32;
+        let mut style = MD_KIND;
+        style.size = 455;
+        let font = font_from_style(fonts, &style, dpi);
+        let room = self.rect.width() as i32 - w - gap - cap - stroke;
+        let label = format!("{pct}%");
+        let plan = font.plan(&label, None, None);
+        let show = room >= plan.width;
+        let total = w + cap + stroke + if show { gap + plan.width } else { 0 };
+        let x = center.x + total / 2 - cap - stroke - w;
+        let y = center.y - h / 2;
         fb.draw_rectangle(&self.rect, WHITE);
-
-        let max_fill_width = batt_width - 2 * border_thickness;
-        let fill_width = (self.capacity.clamp(0.0, 100.0) / 100.0 * max_fill_width as f32) as i32;
-        let x_offset_edge = pt.x + border_thickness + fill_width;
-        let x_offset_fill = x_offset_edge.saturating_sub(edge_width);
-
-        fb.draw_rounded_rectangle_with_border(&batt_rect,
-                                              &CornerSpec::Uniform(border_radius),
-                                              &BorderSpec { thickness: border_thickness as u16,
-                                                            color: BLACK },
-                                              &|x, y: i32| if x <= x_offset_fill || (x <= x_offset_edge &&
-                                                  (y - batt_rect.center().y).abs() <= batt_height / 3) { BATTERY_FILL }
-                                                      else if x <= x_offset_edge { BLACK }
-                                                      else { WHITE });
-
-        pt += pt!(batt_width - border_thickness as i32, (batt_height - bump_height) / 2);
-        let bump_rect = rect![pt, pt + pt!(bump_width, bump_height)];
-
-        fb.draw_rounded_rectangle_with_border(&bump_rect,
-                                              &CornerSpec::East(border_radius / 2),
-                                              &BorderSpec { thickness: border_thickness as u16,
-                                                            color: BLACK },
-                                              &WHITE);
-
-        let text = format!("{:.0}%", self.capacity.clamp(0.0, 100.0));
-        let font = font_from_style(fonts, &MD_SIZE, dpi);
-        let mut plan = font.plan(&text, None, None);
-        let available = max_fill_width - 2 * edge_width;
-        if plan.width > available {
-            font.set_size(MD_SIZE.size * available as u32 / plan.width as u32, dpi);
-            plan = font.plan(&text, None, None);
+        if show {
+            font.render(
+                fb,
+                BLACK,
+                &plan,
+                pt!(x - gap - plan.width, center.y + font.x_heights.1 as i32 / 2),
+            );
         }
-        let origin = batt_rect.center() - pt!(plan.width / 2, -(font.x_heights.1 as i32 / 2));
-        font.render(fb, BLACK, &plan, origin);
+        let body = rect![x, y, x + w, y + h];
+        fb.draw_rounded_rectangle_with_border(
+            &body,
+            &CornerSpec::Uniform(h / 3),
+            &BorderSpec {
+                thickness: stroke as u16,
+                color: GRAY04,
+            },
+            &WHITE,
+        );
+        let tip = rect![
+            x + w + stroke,
+            center.y - h / 6,
+            x + w + stroke + cap,
+            center.y + h / 6
+        ];
+        fb.draw_rounded_rectangle(&tip, &CornerSpec::East(cap / 2), GRAY04);
+        let pad = 2 * stroke;
+        let fill = ((w - 2 * pad) * pct + 50) / 100;
+        if fill > 0 {
+            let level = rect![x + pad, y + pad, x + pad + fill, y + h - pad];
+            fb.draw_rounded_rectangle(
+                &level,
+                &CornerSpec::Uniform((h / 3 - pad).max(0).min(fill / 2)),
+                BLACK,
+            );
+        }
     }
 
     fn rect(&self) -> &Rectangle {

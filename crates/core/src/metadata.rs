@@ -368,6 +368,14 @@ impl Info {
     }
 
     pub fn title(&self) -> String {
+        let mut title = self.shelf_title();
+        if !self.title.is_empty() && !self.series.is_empty() && !self.number.is_empty() {
+            title = format!("{} ({} #{})", title, self.series, self.number);
+        }
+        title
+    }
+
+    pub fn shelf_title(&self) -> String {
         if self.title.is_empty() {
             return self.file_stem();
         }
@@ -389,10 +397,6 @@ impl Info {
             } else {
                 format!("{} {}", title, self.subtitle)
             };
-        }
-
-        if !self.series.is_empty() && !self.number.is_empty() {
-            title = format!("{} ({} #{})", title, self.series, self.number);
         }
 
         title
