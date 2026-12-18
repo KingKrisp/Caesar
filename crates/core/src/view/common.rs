@@ -141,14 +141,17 @@ pub fn toggle_main_menu(view: &mut dyn View, rect: Rectangle, enable: Option<boo
             EntryKind::Separator,
             EntryKind::SubMenu("Rotate".into(), rotate),
             EntryKind::Command("Take screenshot".into(), EntryId::TakeScreenshot),
-            EntryKind::Separator,
-            EntryKind::Command("System info".into(), EntryId::SystemInfo),
-            EntryKind::Command(exit.into(), EntryId::Quit),
         ];
 
-        if cfg!(target_arch = "arm") {
-            entries.insert(8, EntryKind::Command("Reboot".into(), EntryId::Reboot));
+        if !cfg!(target_arch = "arm") {
+            entries.push(EntryKind::Separator);
         }
+        entries.push(EntryKind::Command("System info".into(), EntryId::SystemInfo));
+        if cfg!(target_arch = "arm") {
+            entries.push(EntryKind::Separator);
+            entries.push(EntryKind::Command("Reboot".into(), EntryId::Reboot));
+        }
+        entries.push(EntryKind::Command(exit.into(), EntryId::Quit));
         if CURRENT_DEVICE.has_page_turn_buttons() {
             let button_scheme = context.settings.button_scheme;
             let button_schemes = vec![

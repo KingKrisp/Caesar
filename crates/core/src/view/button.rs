@@ -156,9 +156,11 @@ impl Button {
                 if end > start + gap {
                     let y = r.center().y;
                     let h = scale_by_dpi(8., dpi) as i32;
-                    let free = ((end-start) as f32 * fraction).round() as i32;
+                    let used = ((end-start) as f32 * (1.0 - fraction)).round() as i32;
                     fb.draw_rectangle(&rect![start,y-h,end,y+h], GRAY11);
-                    fb.draw_rectangle(&rect![start,y-h,start+free,y+h], BLACK);
+                    if used > 0 {
+                        fb.draw_rectangle(&rect![start,y-h,start+used,y+h], BLACK);
+                    }
                 }
             }
         }

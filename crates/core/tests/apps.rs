@@ -279,6 +279,17 @@ fn apps_support_file_actions_and_grouped_settings_in_both_orientations() {
             tap(&mut calc, key, &mut context);
         }
         snapshot(&calc, &mut context, &format!("calculator-{}", width));
+        let mut bar = rect;
+        bar.max.y = bar.min.y + 96;
+        let mut search = view::search_bar::SearchBar::new(
+            bar, ViewId::HomeSearchInput, "Search", "", &mut context,
+        );
+        search.set_text("Caesar", &mut rq, &mut context);
+        let field = search.children().iter()
+            .find_map(|child| child.downcast_ref::<view::input_field::InputField>())
+            .unwrap();
+        assert_eq!(field.value(), "Caesar");
+        snapshot(&search, &mut context, &format!("search-{}", width));
         let info = Preferences::system_info(rect, &mut rq, &mut context);
         snapshot(&info, &mut context, &format!("info-{}", width));
         let mut prefs = Preferences::new(rect, &mut rq, &mut context);

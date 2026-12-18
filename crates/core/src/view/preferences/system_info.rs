@@ -88,7 +88,13 @@ pub(super) fn rows(context: &mut Context) -> Vec<Row> {
     rows.push(Row::info("Frontlight", light));
     if let Ok(levels) = context.battery.capacity() {
         if let Some(level) = levels.first() {
-            rows.push(Row::info("Battery", format!("{level:.0}%")));
+            let minutes = context.battery.remaining_minutes(*level);
+            let estimate = match (minutes / 60, minutes % 60) {
+                (0, m) => format!("{m} min"),
+                (h, 0) => format!("{h} h"),
+                (h, m) => format!("{h} h {m} min"),
+            };
+            rows.push(Row::info("Battery", format!("{level:.0}% · about {estimate} left")));
         }
     }
     if let Ok(stat) = nix::sys::statvfs::statvfs(&context.library.home) {

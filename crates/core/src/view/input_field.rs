@@ -296,8 +296,14 @@ impl View for InputField {
         let thickness = scale_by_dpi(THICKNESS_MEDIUM, dpi) as i32;
 
         if self.border {
-            fb.draw_rectangle_outline(&self.rect,
-                                      &BorderSpec { thickness: thickness as u16, color: BLACK });
+            let mut field = self.rect;
+            let inset = field.height() as i32 / 12;
+            field.min.y += inset;
+            field.max.y -= inset;
+            let radius = field.height().min(field.width()) as i32 / 2;
+            fb.draw_rounded_rectangle_with_border(&field, &crate::geom::CornerSpec::Uniform(radius),
+                &BorderSpec { thickness: thickness as u16, color: crate::color::GRAY11 },
+                &crate::color::GRAY14);
         }
 
         let (mut plan, foreground) = if self.text.is_empty() {
